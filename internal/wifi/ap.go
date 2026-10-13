@@ -56,6 +56,9 @@ func (c *Client) restoreSTA() {
 func (c *Client) StartAP(mac string) error {
 	// Stop the supplicant first: it and hostapd cannot both own wlan0.
 	_, _ = c.R.Run("killall", "wpa_supplicant")
+	// S99wlan0 leaves udhcpc resident to renew the STA lease. Left running, it
+	// deconfigures wlan0 when that lease runs out, removing the AP's address.
+	_, _ = c.R.Run("killall", "udhcpc")
 
 	// hostapd and dnsmasq may already be running from an earlier StartAP --
 	// killall exits non-zero when nothing matches, which is the normal path.

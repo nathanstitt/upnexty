@@ -61,12 +61,19 @@ start() {
 	# without this script knowing about config.json. Falls back to the running
 	# hostname, and the option is omitted entirely if both are empty -- udhcpc
 	# rejects an empty -x hostname:.
+	#
+	# No -q: udhcpc stays resident after the lease and renews it. With -q it
+	# exited once bound, the lease lapsed after the router's lease time, and the
+	# router dropped the name from DNS while the board kept the address -- so
+	# the name worked for a day after boot and then silently stopped. -n still
+	# makes it exit when no lease comes, which is what sends us to start_ap.
+	killall udhcpc 2>/dev/null
 	dhcp_name=$(cat /etc/hostname 2>/dev/null | tr -d '[:space:]')
 	[ -n "$dhcp_name" ] || dhcp_name=$(hostname 2>/dev/null | tr -d '[:space:]')
 	if [ -n "$dhcp_name" ]; then
-		udhcpc -i wlan0 -n -q -x "hostname:$dhcp_name" >/dev/null 2>&1
+		udhcpc -i wlan0 -n -x "hostname:$dhcp_name" >/dev/null 2>&1
 	else
-		udhcpc -i wlan0 -n -q >/dev/null 2>&1
+		udhcpc -i wlan0 -n >/dev/null 2>&1
 	fi
 	if ip -o addr show wlan0 2>/dev/null | grep -q "inet "; then
 		echo "OK"
@@ -153,6 +160,7 @@ EOF
 
 stop() {
 	printf "Stopping wlan0: "
+	killall udhcpc 2>/dev/null
 	killall wpa_supplicant 2>/dev/null
 	# Also tear down AP mode, in case start_ap raised one -- otherwise a
 	# restart leaves hostapd/dnsmasq bound to wlan0 while start() tries to
