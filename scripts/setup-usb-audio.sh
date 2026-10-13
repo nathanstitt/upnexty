@@ -87,13 +87,20 @@ done
 # There is no depmod on this image, so modules.dep is written by hand.
 # Dependencies in load order: hwdep and rawmidi need only the built-in core;
 # usbmidi-lib needs rawmidi; usb-audio needs all three.
+#
+# usbcore is built in on the Lyra image but a module on the Zero W image. When
+# it is a module, the two USB modules must list it (and its own dependencies,
+# copied from its entry): S03modules_init.sh modprobes in find order, reaches
+# snd-usbmidi-lib before usbcore, and the load fails with "Unknown symbol
+# usb_bulk_msg". modprobe gives no second try, so the board boots with no card.
 info "registering modules in modules.dep"
-run "grep -v 'snd-hwdep\|snd-rawmidi\|snd-usbmidi-lib\|snd-usb-audio' $D/modules.dep > /tmp/dep.new
+run "usb=\$(sed -n 's|^\(kernel/drivers/usb/core/usbcore.ko\):|\1|p' $D/modules.dep)
+	grep -v 'snd-hwdep\|snd-rawmidi\|snd-usbmidi-lib\|snd-usb-audio' $D/modules.dep > /tmp/dep.new
 	printf '%s\n' \
 		'kernel/sound/core/snd-hwdep.ko:' \
 		'kernel/sound/core/snd-rawmidi.ko:' \
-		'kernel/sound/usb/snd-usbmidi-lib.ko: kernel/sound/core/snd-rawmidi.ko' \
-		'kernel/sound/usb/snd-usb-audio.ko: kernel/sound/usb/snd-usbmidi-lib.ko kernel/sound/core/snd-rawmidi.ko kernel/sound/core/snd-hwdep.ko' \
+		\"kernel/sound/usb/snd-usbmidi-lib.ko: kernel/sound/core/snd-rawmidi.ko \$usb\" \
+		\"kernel/sound/usb/snd-usb-audio.ko: kernel/sound/usb/snd-usbmidi-lib.ko kernel/sound/core/snd-rawmidi.ko kernel/sound/core/snd-hwdep.ko \$usb\" \
 		>> /tmp/dep.new
 	cp /tmp/dep.new $D/modules.dep"
 
