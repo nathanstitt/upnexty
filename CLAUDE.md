@@ -69,11 +69,17 @@ macOS `unzip` fails on mid-extraction.
 macOS 15 and earlier*. The scripts prefer `arch -x86_64` for that reason.
 
 **On macOS 27 there is no Rosetta**, so `arch -x86_64` fails with `Bad CPU type
-in executable` and takes every board script with it. The arm64 slice runs
-correctly there (verified 2026-09-16: `LD` enumerates and exits 0), so
-`common.sh` now probes for Rosetta and falls back to running it natively.
-Install Rosetta with `softwareupdate --install-rosetta` if you hit an arm64 bug.
-v2.44 is the newest macOS build Rockchip ships.
+in executable`. The macOS 27.2 update (around 2026-11-05) removed it from this
+Mac: `/Library/Apple/usr/libexec/oah/` holds only `RosettaLinux`. The Sep 22
+flashes worked because Rosetta was still installed then.
+
+**The arm64 slice cannot flash.** An earlier note here said it "runs correctly"
+on macOS 27. That was tested with `LD` only. On 2026-11-12, `UF` segfaulted in
+`pthread_mutex_init` before it opened the device, and `LD` returned nothing on
+two of four calls. Without Rosetta, `common.sh` sets `HAVE_ROSETTA=0`,
+`board_usb_mode` asks `rkdeveloptool ld`, and `flash.sh` writes with
+`rkdeveloptool` (`brew install rkdeveloptool`). See Flashing. v2.44 is the
+newest macOS build Rockchip ships.
 
 **Never run `upgrade_tool` under `sudo`, and never pipe its output.** Two
 separate ways to lose a board, both hit on 2026-09-15:
@@ -112,9 +118,10 @@ the loader with `Download boot ok`, never re-enumerated as `USB-MSC`, and
 answered nothing afterwards; its NAND did not boot either. usbplug dies in DRAM
 on that board. Nothing on the host changes that — return it.
 
-**Every board reports the same serial**, `b57290249a9b3206`, over adb and
-rockusb. It is a Luckfox constant, not a chip ID. Two boards on one Mac collide
-on adb; keep the second on wall power and WiFi only.
+**Boards on the 250717 images report the same serial**, `b57290249a9b3206`,
+over adb and rockusb. It is a Luckfox constant, not a chip ID. Two such boards
+on one Mac collide on adb; keep the second on wall power and WiFi only. Board
+`upnext-h` on the Zero W 261020 image reports `03cdc720db2aab3b` over adb.
 
 **A sandboxed shell reports a healthy board as a missing one.** Every tool that
 reaches the board fails *silently* without raw USB or network access — none of
@@ -176,12 +183,43 @@ scripts/build.sh -C ~/code/otherproject ./cmd/thing
 Full reflash wipes bootloader, kernel, and rootfs:
 
 ```bash
-adb shell reboot loader          # or hold BOOT while plugging in USB-C OTG
-scripts/flash.sh                 # ~2 min for 127MB
+# hold BOOT while plugging in USB-C OTG
+scripts/flash.sh <dir>/update.img     # ~2 min
 ```
+
+`adb shell reboot loader` did not work on 2026-11-12: the board came straight
+back to Linux. Use the BOOT button.
 
 `flash.sh` refuses to run unless the board is in Maskrom or Loader mode, and
 checks the image is a real `RKFW` container first.
+
+**Without Rosetta, `flash.sh` uses `rkdeveloptool`.** That tool cannot read the
+`RKFW` container, so it writes `uboot.img`, `boot.img` and `rootfs.img` from the
+same directory, at the offsets in `parameter.txt`. It does not write the loader
+or the GPT, because `ul` and `gpt` return "The device does not support this
+operation!" in Loader mode. When it writes `rootfs.img`, it detects UBI and
+erases the remainder of the partition. Verified on 2026-11-12 from Loader mode.
+The Maskrom path (`db` first) is untested.
+
+**Firmware images.** The current images are on the Luckfox Drive
+(`firmware/Buildroot`, link on <https://wiki.luckfox.com/Luckfox-Lyra/Download>).
+Older images are in `backup/<yyyy.mm>/`. `uvx gdown <file id>` downloads them.
+Use the `Zero_W_Flash` zips, not the `Lyra_Flash` zips. Only the Zero W image
+has the WiFi driver built for its own kernel.
+
+**After a Zero W 261020 flash**, in addition to the panel steps below:
+
+- Remove `S41dhcpcd` (rename it `off.S41dhcpcd`) and
+  `/etc/network/interfaces.d/wlan0`. Both start `dhcpcd` on wlan0, where it
+  competes with the `udhcpc` that `S99wlan0` runs. Neither is in the 250717
+  image.
+- Restore `/etc/wpa_supplicant.conf` and `/etc/default/lockupprobe`
+  (`TOUCH_KEEP=1`). Without that file, `S97lockupprobe` unbinds touch.
+- The CA bundle and the watchdog node are already in the image.
+  `set-watchdog.sh` reports "already present".
+- Do not install the USB audio modules from `build/modules`. They were built
+  for the base-Lyra `#3` kernel, and the image runs `#1 Aug 18 2026`. Rebuild
+  them first.
 
 **After every reflash the panel reverts to 800×1280** and shows a garbled,
 sheared image. Restore it:
@@ -447,8 +485,9 @@ Two layers, built 2026-09-24. Applied to board 3 (stock Zero W image) on
 without either.
 
 **Hardware.** The RK3506 has two Synopsys watchdogs and the kernel has
-`dw_wdt` compiled in, but Luckfox's device tree carries no node for either,
-so there is no `/dev/watchdog`. `set-watchdog.sh` (deployed to `/root`) adds
+`dw_wdt` compiled in, but the 250717 device trees carry no node for either,
+so there is no `/dev/watchdog`. The Zero W 261020 image has the nodes already
+(`/dev/watchdog0` and `/dev/watchdog1`). `set-watchdog.sh` (deployed to `/root`) adds
 WDT0 at `0xff260000` to the boot partition's device tree by the same in-place
 `fdtput` path as `set-dsi-panel.sh`, with the resource entry's SHA-1 and size
 recomputed. The dtb sits directly in front of `logo.bmp` with only a few

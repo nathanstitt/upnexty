@@ -23,3 +23,6 @@
 /google-token*.json
 /google-tokens/
 *.token.json
+
+# rkdeveloptool writes its log to ./log of whatever directory it runs in
+log/

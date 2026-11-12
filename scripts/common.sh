@@ -1,5 +1,6 @@
 #!/bin/bash
 # Shared settings and helpers for the host-side scripts. Source, don't run.
+# shellcheck disable=SC2034  # GO_LDFLAGS, IMAGE_DIR etc. are read by the sourcing scripts
 
 set -euo pipefail
 
@@ -38,15 +39,18 @@ fi
 # with "Bad CPU type in executable", which made every script that touches the
 # board fatal on 2026-09-16.
 #
-# The arm64 slice was documented here as segfaulting in pthread_mutex_init.
-# That is no longer true on macOS 27: it runs `LD` correctly and exits 0. So
-# fall back to it rather than failing, and let whoever hits a real arm64 bug
-# install Rosetta (`softwareupdate --install-rosetta`).
+# The arm64 slice still segfaults in pthread_mutex_init on macOS 27 for `UF`
+# (crash report 2026-11-12). It only appeared fixed because `LD` was the one
+# command tried, and even `LD` came back empty on two of four calls that day.
+# So without Rosetta the read-only queries still use it, but board_usb_mode
+# asks rkdeveloptool and flash.sh writes with rkdeveloptool instead.
 UPGRADE_TOOL="$REPO_ROOT/tools/upgrade_tool_v2.44_for_mac/upgrade_tool"
 if arch -x86_64 /usr/bin/true 2>/dev/null; then
 	UPGRADE_TOOL_ARCH=(arch -x86_64)
+	HAVE_ROSETTA=1
 else
 	UPGRADE_TOOL_ARCH=()
+	HAVE_ROSETTA=0
 fi
 
 # Firmware images live outside the repo -- they're ~130MB and vendor-supplied.
@@ -98,6 +102,11 @@ query_upgrade_tool() { run_upgrade_tool "$@"; }
 # read Maskrom-after-DB as "the loader never came up"; TD or RCI is the check.
 # UF handles the DB step itself, so flash.sh accepts either label.
 board_usb_mode() {
+	# rkdeveloptool prints the mode as the last field: "...LocationID=1	Loader".
+	if [ "$HAVE_ROSETTA" = 0 ] && command -v rkdeveloptool >/dev/null 2>&1; then
+		rkdeveloptool ld 2>/dev/null | awk '/^DevNo=/ { print $NF; exit }'
+		return
+	fi
 	query_upgrade_tool LD 2>/dev/null | sed -n 's/.*Mode=\([A-Za-z]*\).*/\1/p' | head -1
 }
 
