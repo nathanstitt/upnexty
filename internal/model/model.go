@@ -145,7 +145,9 @@ func Build(now time.Time, c *config.Config, evs []calendar.Event, w *weather.Wea
 	}
 
 	vm := ViewModel{
-		Now:       now,
+		// In the panel's zone: the weather axis formats its hour labels from
+		// this, and in UTC it read "3 PM" under the NOW bar at 09:56 CST.
+		Now:       local,
 		ClockTime: local.Format(clockLayout),
 		ClockDate: local.Format("Mon, Jan 2"),
 		Errors:    errs,

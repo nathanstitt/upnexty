@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -122,14 +123,13 @@ func TestBuildAgendaMarksImminentAndPast(t *testing.T) {
 	}
 }
 
-// The NOW bar is drawn at NowBarXPx against #timeline-zone, while the cards are
-// laid out by flex inside #agenda-row. Nothing in either package forces those
-// two coordinate systems to agree, and when they drifted the bar sat beside the
-// current card instead of through it -- with no test failing.
+// The row's packing is the model's alone: the template places each entry at
+// its XPx and WidthPx and the stylesheet does no horizontal layout. So the
+// invariants live here -- the first entry starts CardPadPx in, each entry
+// follows the last by CardGapPx, and the moment "now" lands under the bar.
 //
-// This walks the cards the way the template's flex row does (each card followed
-// by CardGapPx, the whole row translated by OffsetPx and sitting inside
-// CardPadPx of padding) and checks that the moment "now" lands under the bar.
+// This cannot see what the renderer paints; the view package's
+// TestNowBarCrossesThePaintedCardAtTheElapsedPoint reads the raster for that.
 func TestNowBarLandsOnTheCurrentCard(t *testing.T) {
 	now := time.Date(2026, 8, 28, 14, 30, 0, 0, time.UTC)
 	cases := []struct {
@@ -154,17 +154,18 @@ func TestNowBarLandsOnTheCurrentCard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			row := BuildAgenda(tc.evs, now, false)
 
-			// Reproduce the template's flex packing: each card followed by
-			// CardGapPx, with the whole row translated by OffsetPx and sitting
-			// inside CardPadPx of padding.
-			x := 0.0
+			x := float64(CardPadPx)
 			var nowScreenX float64
 			found := false
-			for _, c := range row.Cards {
-				left := x + row.OffsetPx + CardPadPx
+			for i, c := range row.Cards {
+				if c.XPx != x {
+					t.Errorf("card %d is at XPx %.1f, want %.1f -- entries must pack "+
+						"with CardGapPx between them", i, c.XPx, x)
+				}
+				left := row.ScreenX(c)
 				switch {
 				case c.Kind == CardStack:
-					nowScreenX = left + c.ElapsedPct/100*c.WidthPx
+					nowScreenX = left + c.ElapsedPx
 					found = true
 				case c.Kind == CardGap && !found:
 					// The bar may fall inside a free-time chip.
@@ -188,7 +189,7 @@ func TestNowBarLandsOnTheCurrentCard(t *testing.T) {
 
 // screenLeft is where a card's left edge lands on the panel, in the same
 // viewport coordinates NowBarXPx uses.
-func screenLeft(row CardRow, c Card) float64 { return c.XPx + row.OffsetPx + CardPadPx }
+func screenLeft(row CardRow, c Card) float64 { return row.ScreenX(c) }
 
 // The bar sweeps across the entry containing now rather than sitting at a fixed
 // fraction of the viewport, and the row shifts a whole entry at a time. An
@@ -307,18 +308,27 @@ func TestAgendaShowsOnePrecedingEntry(t *testing.T) {
 }
 
 // The current slot is duration-scaled, so a long meeting is wider than the
-// panel; without a clamp the sweep carries the bar off the right edge and it
-// vanishes partway through the meeting.
+// panel and the sweep would carry the bar off the right edge partway through.
+//
+// The row scrolls on to keep the bar in view; the bar is not stopped. It used
+// to be clamped at the edge while the elapsed shade kept going, so late in a
+// long meeting the bar and the shade pointed at different moments. The bar
+// must stay on the panel AND stay at the slot's elapsed point.
 func TestNowBarStaysOnPanelDuringALongMeeting(t *testing.T) {
 	base := time.Date(2026, 8, 28, 9, 0, 0, 0, time.UTC)
 	evs := []calendar.Event{{Title: "All morning", Start: base, End: base.Add(4 * time.Hour)}}
 
-	for _, frac := range []float64{0.1, 0.5, 0.9, 0.99} {
+	for _, frac := range []float64{0.1, 0.5, 0.9, 0.95, 0.99} {
 		now := base.Add(time.Duration(frac * float64(4*time.Hour)))
 		row := BuildAgenda(evs, now, false)
-		if row.NowBarXPx < 0 || row.NowBarXPx > AgendaViewportPx {
-			t.Errorf("frac %v: bar at %.1f is off the %d-wide panel",
-				frac, row.NowBarXPx, AgendaViewportPx)
+		if row.NowBarXPx < 0 || row.NowBarXPx > AgendaViewportPx-NowBarMarginPx {
+			t.Errorf("frac %v: bar at %.1f is outside 0..%.0f",
+				frac, row.NowBarXPx, AgendaViewportPx-NowBarMarginPx)
+		}
+		slot := row.Cards[0]
+		if want := row.ScreenX(slot) + slot.ElapsedPx; math.Abs(row.NowBarXPx-want) > 0.01 {
+			t.Errorf("frac %v: bar at %.1f, but the slot's shade ends at %.1f",
+				frac, row.NowBarXPx, want)
 		}
 	}
 }
@@ -385,7 +395,7 @@ func TestOvernightNowBarIsInTheGap(t *testing.T) {
 	if gap.Kind != CardGap {
 		t.Fatalf("second card is %v, want the gap", gap.Kind)
 	}
-	left := gap.XPx + row.OffsetPx + CardPadPx
+	left := row.ScreenX(gap)
 	if row.NowBarXPx < left || row.NowBarXPx > left+gap.WidthPx {
 		t.Errorf("NOW bar at %.1f is outside the gap chip spanning %.1f..%.1f",
 			row.NowBarXPx, left, left+gap.WidthPx)

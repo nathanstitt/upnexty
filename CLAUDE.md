@@ -315,6 +315,19 @@ stopped dashboard leaves a frozen frame and no way to see kernel messages on the
 panel. Pick the vtcon whose `name` says "frame buffer"; the numbering is not
 guaranteed.
 
+`KEEP_FBCON=1` in `/etc/default/dashboard` keeps the console bound, so a kernel
+oops shows on the panel. The cost is the caret: a small dark block at the left
+edge, beside the weather icon. Board `upnext-h` had this set until 2026-11-12.
+If the caret is on the panel, look for that file first.
+
+**Boot shows console text, not an image.** The command line has `console=tty1`,
+and the kernel logs `route-dsi: failed to get logo,offset`: U-Boot gives it no
+logo. Two methods were examined on 2026-11-12 and neither was tried. An early
+init script can unbind the console and write a raw 480×1920 image to
+`/dev/fb0`; to remove the first ~2 s of kernel text also, remove `console=tty1`
+from the boot arguments with the in-place `fdtput` method. The Rockchip
+`logo.bmp` path needs U-Boot to start this DSI panel, which it does not do now.
+
 Vendor display test, if you suspect the pipeline:
 
 ```bash
@@ -759,6 +772,26 @@ tests. What cannot: that a real finger produces the events the decoder expects.
 
 Panel↔device coordinates, for reading a tap by hand:
 `deviceX = 479 - panelY`, `deviceY = panelX`.
+
+**Go owns every x position in the agenda row.** `model.BuildAgenda` gives each
+entry `XPx` and `WidthPx`; the template prints them as inline `left` and
+`width` through `CardRow.ScreenX`, and the entries are `position: absolute`.
+The NOW bar, the elapsed shade (`Card.ElapsedPx`), the tap rects and the
+weather window all come from those values. `#agenda-row` must have no flex,
+gap, padding or transform, and no entry may take its width from its content.
+
+The row was a flex row until 2026-11-12. A day heading took the width of its
+text while the model assumed 45px, so with two headings in front of a meeting
+the bar was 294px left of the moment it stood for, and the tap rects were off
+by the same amount. The model tests could not fail on it: they rebuilt the row
+from the model's own constants. `internal/view/nowbar_test.go` reads the
+raster instead, and `TestStylesheetMatchesModelGeometry` fails if the
+stylesheet takes horizontal layout back.
+
+Day headings have stated widths (`DaySep*WidthPx`), and a dated heading is set
+on two lines. In a meeting wider than the panel the row scrolls to keep the bar
+in view; the bar is not clamped. `vm.Now` is in the panel's zone, which is what
+makes the weather axis read local hours.
 
 **`WithPageSize(1920, 480)` is required.** omnidoc defaults to a 1280px
 layout viewport, and its fit-within sizing preserves aspect ratio — so without

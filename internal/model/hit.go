@@ -42,9 +42,9 @@ func (r CardRow) CardRects() []CardRect {
 		}
 	}
 	for _, c := range r.Cards {
-		// Cards are positioned in rail space; the row is then shifted left by
-		// OffsetPx and sits after the left block.
-		x := NowBlockW + c.XPx + r.OffsetPx
+		// The same mapping the template places the card with, after the left
+		// block.
+		x := NowBlockW + r.ScreenX(c)
 
 		switch c.Kind {
 		case CardEvent:

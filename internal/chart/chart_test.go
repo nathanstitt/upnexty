@@ -273,6 +273,35 @@ func TestChartNowLandsUnderTheNowBar(t *testing.T) {
 	}
 }
 
+// The hour axis is labelled in the zone of the time it is given, on that
+// zone's whole hours, and the label for the current hour sits left of the NOW
+// bar by the minutes past the hour.
+//
+// The axis read "3 PM" under the bar at 09:56 CST: it was given a UTC time.
+// model.Build now passes the panel's zone; this pins that HourTicks honours it.
+func TestHourTicksUseTheWindowsZone(t *testing.T) {
+	// UTC+5:30, so a tick computed on absolute hours lands on the half hour.
+	loc := time.FixedZone("IST", 5*3600+30*60)
+	now := time.Date(2026, 11, 12, 9, 56, 0, 0, loc)
+	const barX = 700.0
+	win := SpanWindow(model.Window{WidthPx: model.TrackWidth}, now, barX)
+
+	pxPerHour := model.TrackWidth / ChartSpan.Hours()
+	found := false
+	for _, tk := range HourTicks(win) {
+		if tk.Label == "9 AM" {
+			found = true
+			if want := barX - 56.0/60*pxPerHour; tk.XPx < want-1 || tk.XPx > want+1 {
+				t.Errorf("9 AM is at x=%.1f, want %.1f: 56 minutes left of the bar at %.0f",
+					tk.XPx, want, barX)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no 9 AM tick at 09:56 local; ticks: %+v", HourTicks(win))
+	}
+}
+
 // A zero-width agenda must not divide by zero.
 func TestSpanWindowHandlesZeroWidth(t *testing.T) {
 	now := time.Date(2026, 8, 25, 14, 0, 0, 0, time.UTC)

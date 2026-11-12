@@ -307,8 +307,12 @@ func HourTicks(win model.Window) []Tick {
 		return nil
 	}
 	var out []Tick
-	// Start at the first whole hour inside the window.
-	t := win.Start.Truncate(time.Hour)
+	// Start at the first whole hour inside the window -- whole in the window's
+	// own zone, which is the panel's (SpanWindow takes it from now). Truncate
+	// works on absolute time, so it would put the ticks on the half hour in a
+	// zone offset by 30 minutes.
+	s := win.Start
+	t := time.Date(s.Year(), s.Month(), s.Day(), s.Hour(), 0, 0, 0, s.Location())
 	if t.Before(win.Start) {
 		t = t.Add(time.Hour)
 	}

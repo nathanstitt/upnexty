@@ -380,8 +380,12 @@ html, body {
 /* The NOW bar spans the agenda and the weather strip, stopping above the
    forecast row. It starts below the 40px all-day ribbon so that band can use
    the full width. */
+/* The inline left is the instant itself (model NowBarXPx), and the negative
+   margin centres the 3px line on it -- so the line's centre, not its left
+   edge, is where the elapsed shade ends. */
 #now-bar {
   position: absolute; top: 40px; bottom: 72px; left: 0; width: 3px;
+  margin-left: -1.5px;
   background: var(--now-cursor);
   box-shadow: 0 0 8px var(--amber), 0 0 22px rgba(245,158,11,0.4);
   z-index: 20;
@@ -506,8 +510,14 @@ html, body {
    wx-strip and forecast come from the reference (104 + 58); the extra 24px on
    the strip is the hour axis, which the reference overlays inside the canvas
    and this port renders as its own row. */
-/* gap matches model.CardGapPx -- the agenda's arithmetic assumes exactly this
-   spacing, so the two must change together.
+/* NO horizontal layout here: no flex, no gap, no padding. Each entry carries
+   an inline left and width from model.BuildAgenda and is placed absolutely
+   against this box. The row was a flex row once, and a day heading took its
+   width from its label while the model assumed 45px -- so the NOW bar and the
+   tap rects, which are computed in Go, parted from the cards by the width of
+   every heading in front of them. Do not give the renderer a width to decide.
+   Pinned by TestStylesheetMatchesModelGeometry and, in the pixels, by
+   TestNowBarCrossesThePaintedCardAtTheElapsedPoint.
 
    The background lifts the band off the surround: the reference's blue tint
    plus its vertical grain. Both are stronger than the reference's values
@@ -519,46 +529,26 @@ html, body {
     repeating-linear-gradient(90deg, rgba(255,255,255,0.05) 0 1px, transparent 1px 4px),
     #0a0d16;
   height: 240px; flex-shrink: 0;
-  display: flex; align-items: stretch; gap: 14px;
-  padding: 0 18px;
+  position: relative;
 }
 
-/* The row's inset lives on its children, NOT as padding on the row.
-   
-   A flex row here offsets a stretched child by padding-top and then sizes it to
-   the container's full height, so the child overshoots the bottom by
-   padding-top + padding-bottom: measured 10..249 inside a 240px row declared
-   with padding 10/12, against the 10..227 it should occupy. The card's 1px
-   bottom border was drawn 22px below the band and clipped away, so the cards
-   read as open-bottomed boxes.
-   
-   Same family as gap 18, which documents the column case and is worked around
-   with .nb-pad -- but not the same fix: a spacer element cannot inset a row's
-   children on the block axis. Stating the row's height as content-box (218)
-   also renders correctly but shrinks its flow height to 218, which breaks the
-   480 budget below it. Margins keep the row at 240 and the child at 10..227,
-   verified both ways.
-   
+/* The band's vertical inset: every entry sits 10px below the top of the row
+   and is 218px tall (240 - 10 - 12), stated rather than derived from top and
+   bottom. model.CardRects hit-tests the same band, and the values are pinned
+   to it by TestStylesheetMatchesModelGeometry.
+
    Written as plain class selectors, not `#agenda-row > *`: a child combinator
    parses and is then silently ignored on this engine (gap 17), so the rule
-   would apply to nothing and the cards would sit flush against the band edge
-   with no error anywhere.
-   
-   The horizontal inset stays on the row -- only the block axis is affected --
-   so CardPadPx keeps its meaning and the agenda's x arithmetic is unchanged.
-   The values stay pinned to the model by TestStylesheetMatchesModelGeometry.
+   would apply to nothing with no error anywhere.
 
-   .evt-stack takes the same inset from here, but it needs one more thing to
-   make it stick -- see the note on that rule. Its rows zero the margin again,
-   since the wrapper already carries it for all of them. */
-.evt, .gap, .day-sep, .evt-stack, .agenda-empty {
-  margin-top: 10px; margin-bottom: 12px;
+   A stacked row is an .evt too; it undoes this in its own rule. */
+.evt, .gap, .day-sep, .evt-stack {
+  position: absolute; top: 10px; height: 218px;
 }
 
 /* ---- Event card ---- */
+/* Absolute, which also makes this the box the badge pins to. */
 .evt {
-  width: 196px; flex-shrink: 0;
-  position: relative; /* the badge pins to this box */
   display: flex; flex-direction: column;
   justify-content: center;
   padding: 14px 18px;
@@ -674,9 +664,6 @@ html, body {
    model.CardRects uses, and the values stay pinned by
    TestStylesheetMatchesModelGeometry. */
 .evt-stack {
-  flex-shrink: 0; position: relative;
-  align-self: flex-start;
-  height: 218px;
   display: flex; flex-direction: column; gap: 8px;
 }
 /* Each row's height is STATED, per row count, not divided by flex.
@@ -688,6 +675,9 @@ html, body {
    ran out of the wrapper, with the third row of a capped stack landing on the
    weather chart. */
 .evt-stack .evt.stacked {
+  /* In the stack's flow, not placed in the row: undo the shared rule. Still
+     positioned, so the badge pins to the row. */
+  position: relative; top: auto;
   min-height: 0; flex: 0 0 auto;
   /* Width comes from the wrapper, not from .evt.
 
@@ -713,12 +703,6 @@ html, body {
      which read as a hole in the middle of every stacked card. */
   justify-content: flex-start;
   padding: 8px 14px;
-  /* A stacked row is still an .evt, so it picks up the band inset from the
-     shared margin rule above -- 22px per row, which is what pushed a two-row
-     stack 44px past the band and put the third row of a capped stack on top of
-     the weather chart. The wrapper already carries that inset for all of them,
-     so the rows must not carry it again. */
-  margin-top: 0; margin-bottom: 0;
 }
 /* Type for a stacked row: the base, refined per row count below.
 
@@ -799,20 +783,23 @@ html, body {
 }
 
 /* ---- Day separator (crossing into tomorrow) ---- */
+/* The width is inline, from the model (DaySep*WidthPx), and the label must fit
+   inside it: one line per block, never wrapped by the renderer. A dated
+   heading arrives as two blocks. TestDayHeadingLabelsFitTheirBoxes checks the
+   ink against the box for every weekday. */
 .day-sep {
-  flex-shrink: 0; align-self: stretch; display: flex; align-items: center;
-  margin: 0 20px 0 6px; padding-left: 18px;
+  display: flex; flex-direction: column; justify-content: center;
+  padding-left: 18px;
   border-left: 1px dashed rgba(255,255,255,0.12);
 }
-.day-sep span {
+.day-sep-label {
   font-family: 'Roboto', sans-serif;
-  font-size: 20px; font-weight: 700; color: var(--text-mid);
-  letter-spacing: 0.16em; text-transform: uppercase;
+  font-size: 20px; font-weight: 700; color: var(--text-mid); line-height: 1.3;
+  letter-spacing: 0.16em; text-transform: uppercase; white-space: nowrap;
 }
 
 /* Free time between events reads as open space, not a card. */
 .gap {
-  width: 86px; flex-shrink: 0; align-self: stretch;
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
   border-radius: 10px; color: var(--green);
@@ -849,7 +836,7 @@ html, body {
   font-family: 'Roboto', sans-serif;
   font-size: 26px; color: var(--text-dim);
   letter-spacing: 0.1em; text-transform: uppercase;
-  padding: 90px 0 0 40px;
+  padding: 100px 0 0 58px;
 }
 
 /* ---- Weather strip: curve + hour axis ---- */

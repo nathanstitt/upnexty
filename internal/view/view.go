@@ -94,7 +94,6 @@ var funcs = template.FuncMap{
 	// converted to rgba().
 	"alpha":   func(hex string) template.CSS { return template.CSS(safeHexColor(hex, "#4a90d9") + "22") },
 	"wmoText": func(code int) string { return chart.Describe(code) },
-	"pct":     func(v float64) template.CSS { return template.CSS(fmt.Sprintf("%.1f%%", v)) },
 	// accent is a calendar colour used as the dialog's accent. Same validation
 	// as alpha: these values come from a remote iCal feed.
 	"accent": func(hex string) template.CSS { return template.CSS(safeHexColor(hex, "#4a90d9")) },

@@ -132,10 +132,14 @@
       {{range .VM.AllDay}}<div class="ad-pill" style="background:{{alpha .Color}};color:{{.Color}}">{{.Title}}</div>{{end}}
     </div>
 
-    <div id="agenda-row" style="transform:translateX({{px .VM.Agenda.OffsetPx}})">
+    {{/* Every entry is placed by an inline left and width from the model.
+         The stylesheet does no horizontal layout here: the NOW bar and the
+         tap rects are computed from the same two numbers, and a width the
+         renderer chose for itself is one they cannot know. */}}
+    <div id="agenda-row">
       {{range .VM.Agenda.Cards}}
         {{if .IsGap}}
-        <div class="gap" style="width:{{px .WidthPx}}">
+        <div class="gap" style="left:{{px ($.VM.Agenda.ScreenX .)}};width:{{px .WidthPx}}">
           {{if .Overnight}}
           <div class="gap-label gap-overnight"><div>O</div><div>V</div><div>E</div><div>R</div><div>N</div><div>I</div><div>G</div><div>H</div><div>T</div></div>
           {{else if .GapText}}
@@ -145,9 +149,9 @@
                left bare on purpose -- see BuildAgenda. */}}
         </div>
         {{else if .IsDaySep}}
-        <div class="day-sep"><span>{{.SepText}}</span></div>
+        <div class="day-sep" style="left:{{px ($.VM.Agenda.ScreenX .)}};width:{{px .WidthPx}}"><div class="day-sep-label">{{range .SepLines}}<div>{{.}}</div>{{end}}</div></div>
         {{else if .IsStack}}
-        <div class="evt-stack{{.StateClass}}{{.RowsClass}}" style="width:{{px .WidthPx}}">
+        <div class="evt-stack{{.StateClass}}{{.RowsClass}}" style="left:{{px ($.VM.Agenda.ScreenX .)}};width:{{px .WidthPx}}">
           {{range .Stacked}}
           {{if .IsOverflow}}
           <div class="evt stacked overflow">
@@ -165,11 +169,11 @@
           </div>
           {{end}}
           {{end}}
-          {{if .ElapsedPct}}<div class="evt-elapsed" style="width:{{pct .ElapsedPct}}"></div>{{end}}
+          {{if .ElapsedPx}}<div class="evt-elapsed" style="width:{{px .ElapsedPx}}"></div>{{end}}
         </div>
         {{else}}
         <div class="evt{{.StateClass}}{{if .Ghost}} ghost{{end}}"
-             style="width:{{px .WidthPx}};border-top-color:{{.Event.Color}}">
+             style="left:{{px ($.VM.Agenda.ScreenX .)}};width:{{px .WidthPx}};border-top-color:{{.Event.Color}}">
           <div class="evt-title">{{.Event.Title}}</div>
           <div class="evt-time">{{.StartText}}</div>
           <div class="evt-meta">{{.DurationText}}</div>

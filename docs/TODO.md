@@ -175,10 +175,12 @@ from the plan, so not an implementation defect — a product call.
       branch before `loadGoogleLinker`, so a one-shot render always reports
       `no google token source configured`. It is not a diagnostic for the
       Google path until the linker moves above that branch.
-- [ ] **The weather axis is labelled in UTC.** `model.Build` passes `now`
-      rather than `local` to `ComputeWindow`, so `HourTicks` formats UTC hours:
-      the panel showed `3 PM` under the NOW bar at 09:59 CDT. One-word fix,
-      held back so the soak binaries stay unchanged.
+- [x] **The weather axis is labelled in UTC.** The panel showed `3 PM` under
+      the NOW bar at 09:59 CDT. The cause was not `ComputeWindow`, as this entry
+      said: `view.Render` builds the chart window from `vm.Now`, which was the
+      raw UTC time. `model.Build` now stores the panel-zone time in `vm.Now`,
+      and `HourTicks` takes whole hours in that zone
+      (`TestHourTicksUseTheWindowsZone`, `TestBuildNowIsInThePanelZone`).
 
 ## Known gaps
 
@@ -296,7 +298,12 @@ authority.
 
 Guardrails added, since most of these failed invisibly:
 `TestNowBarLandsOnTheCurrentCard` walks the template's flex packing so the
-model's arithmetic and the rendered layout cannot drift apart again;
+model's arithmetic and the rendered layout cannot drift apart again (it could
+not do that: it rebuilt the row from the model's own constants, and on
+2026-11-12 the bar was 294px from the moment it stood for, because a day
+heading's width came from its text. The row is no longer a flex row -- every
+entry is placed from the model's `XPx`/`WidthPx` -- and
+`TestNowBarCrossesThePaintedCardAtTheElapsedPoint` reads the raster);
 `TestStylesheetMatchesModelGeometry` pins the shared constants (both were
 verified to fail on a deliberate regression, not just to pass);
 `TestIconStrokesAreNotInheritedFromRoot` catches the SVG gap that no screen

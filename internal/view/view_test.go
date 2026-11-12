@@ -353,11 +353,13 @@ func TestStylesheetMatchesModelGeometry(t *testing.T) {
 	// ruleBody returns the declarations of the first rule with this selector.
 	ruleBody := func(selector string) string {
 		t.Helper()
-		i := strings.Index(s, selector+" {")
+		// At the start of a line: ".evt-stack {" must not match the end of
+		// ".evt, .gap, .day-sep, .evt-stack {".
+		i := strings.Index(s, "\n"+selector+" {")
 		if i < 0 {
 			t.Fatalf("style.css has no %q rule", selector)
 		}
-		body := s[i+len(selector)+2:]
+		body := s[i+len(selector)+3:]
 		end := strings.Index(body, "}")
 		if end < 0 {
 			t.Fatalf("%q rule is unterminated", selector)
@@ -368,10 +370,12 @@ func TestStylesheetMatchesModelGeometry(t *testing.T) {
 	for _, c := range []struct {
 		selector, decl, why string
 	}{
-		{"#agenda-row", fmt.Sprintf("gap: %dpx", model.CardGapPx),
-			"the row's gap is the spacing model.BuildAgenda advances x by"},
-		{"#agenda-row", fmt.Sprintf("padding: 0 %dpx", model.CardPadPx),
-			"model.CardPadPx offsets the row against the unpadded NOW bar"},
+		// The row's entries are placed by inline left/width from the model,
+		// against this box.
+		{"#agenda-row", "position: relative",
+			"the entries' inline left is measured from the row"},
+		{".evt, .gap, .day-sep, .evt-stack", "position: absolute",
+			"an entry in flow would be placed by the renderer, not by model XPx"},
 
 		// The dialog's hit rects are stated in cmd/dashboard/touch.go and must
 		// match what is painted. Nothing reads back the rasterized page, so a
@@ -394,34 +398,43 @@ func TestStylesheetMatchesModelGeometry(t *testing.T) {
 			"model.RibbonHeightPx is the top of the card band in CardRects"},
 		{"#agenda-row", fmt.Sprintf("height: %dpx", model.AgendaHeightPx),
 			"model.AgendaHeightPx is the card band's height in CardRects"},
-		// The band's vertical inset is on the children, not the row -- see the
-		// comment above the shared margin rule in style.css -- so this is where
-		// AgendaRowPadTop/Bot actually live. CardRects subtracts both.
-		{".evt, .gap, .day-sep, .evt-stack, .agenda-empty",
-			fmt.Sprintf("margin-top: %dpx", model.AgendaRowPadTop),
+		// The band's vertical inset is on the entries, not the row: a top and
+		// a stated height. CardRects uses the same two numbers.
+		{".evt, .gap, .day-sep, .evt-stack",
+			fmt.Sprintf("top: %dpx", model.AgendaRowPadTop),
 			"model.AgendaRowPadTop is where the card band starts in CardRects"},
-		{".evt, .gap, .day-sep, .evt-stack, .agenda-empty",
-			fmt.Sprintf("margin-bottom: %dpx", model.AgendaRowPadBot),
-			"model.AgendaRowPadBot shortens the card band in CardRects"},
-		// A stack states its own height -- see the note on the rule. CardRects
-		// derives the rows from AgendaHeightPx, so this is what keeps the
-		// painted rows and the tap targets on the same grid.
-		{".evt-stack",
+		{".evt, .gap, .day-sep, .evt-stack",
 			fmt.Sprintf("height: %dpx", model.AgendaHeightPx-model.AgendaRowPadTop-model.AgendaRowPadBot),
-			"a stack is stretched, so it must state the band height itself"},
+			"CardRects hit-tests a band of this height"},
 
 		// A stack's rows are hit-tested individually, so the gap between them
 		// has to be the gap CardRects excludes -- otherwise a tap near a row's
 		// edge opens the neighbour's sheet.
 		{".evt-stack", fmt.Sprintf("gap: %dpx", model.StackRowGapPx),
 			"model.StackRowGapPx is the row gap CardRects subtracts"},
-		{".evt", fmt.Sprintf("width: %dpx", model.CardWidthPx),
-			"model.CardWidthPx is the card width CardRects hit-tests"},
-		{".gap", fmt.Sprintf("width: %dpx", model.GapChipWidthPx),
-			"model.GapChipWidthPx is what BuildAgenda advances x by for a chip"},
 	} {
 		if body := ruleBody(c.selector); !strings.Contains(body, c.decl) {
 			t.Errorf("%s does not declare %q: %s", c.selector, c.decl, c.why)
+		}
+	}
+
+	// And the stylesheet must not take horizontal layout back. Any of these
+	// on the row or an entry gives the renderer a say in where a card lands,
+	// which the NOW bar and the tap rects cannot follow.
+	for _, c := range []struct{ selector, decl string }{
+		{"#agenda-row", "display: flex"},
+		{"#agenda-row", "gap:"},
+		{"#agenda-row", "padding"},
+		{"#agenda-row", "transform"},
+		{".evt", "width:"},
+		{".gap", "width:"},
+		{".day-sep", "width:"},
+		{".day-sep", "margin"},
+		{".evt-stack", "width:"},
+	} {
+		if body := ruleBody(c.selector); strings.Contains(body, c.decl) {
+			t.Errorf("%s declares %q: horizontal layout in the agenda row "+
+				"belongs to model.BuildAgenda alone", c.selector, c.decl)
 		}
 	}
 }

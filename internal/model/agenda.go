@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -22,8 +23,8 @@ import (
 // construction.
 const (
 	CardWidthPx = 196 // fixed width of a non-current card
-	CardGapPx   = 14  // gap between cards, chips, and separators in #agenda-row
-	CardPadPx   = 18  // #agenda-row horizontal padding
+	CardGapPx   = 14  // gap between cards, chips, and separators in the row
+	CardPadPx   = 18  // blank rail before the first entry; included in Card.XPx
 
 	// Vertical geometry of the agenda band, needed to hit-test a tap against a
 	// card. These mirror style.css and are pinned to it by
@@ -35,7 +36,20 @@ const (
 	AgendaRowPadBot = 12 // #agenda-row padding-bottom
 
 	GapChipWidthPx = 86 // width of a free-time chip
-	DaySepWidthPx  = 45 // day separator: 1px rule plus its 20/18px margins
+
+	// Day heading widths: the dashed rule, 18px of padding, and the label.
+	//
+	// These are stated, not measured from the text by the renderer. The row
+	// used to be a flex row in which a heading took the width of its label
+	// while this file assumed 45px, so every heading left of the current slot
+	// moved the cards right of where the NOW bar and the tap rects were
+	// computed -- 294px on 2026-11-12, with two headings in front of a meeting.
+	// A dated heading is set on two lines ("WEDNESDAY," / "NOV 11") so its
+	// width is bounded by the longest weekday rather than by the whole string.
+	// TestDayHeadingLabelsFitTheirBoxes checks the ink against these.
+	DaySepTodayWidthPx    = 106
+	DaySepTomorrowWidthPx = 164
+	DaySepDateWidthPx     = 180
 
 	// The current slot is duration-scaled so the NOW bar's position within it
 	// tracks elapsed time. 6px/min makes a 1h meeting ~360px.
@@ -138,7 +152,10 @@ type Card struct {
 	Event calendar.Event // zero for non-event kinds
 
 	// XPx and WidthPx are position and width within the rail, before the row
-	// is shifted by CardRow.OffsetPx.
+	// is shifted by CardRow.OffsetPx. XPx includes the rail's leading
+	// CardPadPx, so CardRow.ScreenX is the whole of the mapping to the panel.
+	// The template places every entry from these two values; the stylesheet
+	// does no horizontal layout in the row.
 	XPx     float64
 	WidthPx float64
 
@@ -163,9 +180,13 @@ type Card struct {
 	// hides the events from the row without making them unreachable.
 	Overflow []calendar.Event
 
-	// ElapsedPct is how much of a CardStack's span has passed, as a percentage
-	// width for the shade overlay. Zero unless the stack contains now.
+	// ElapsedPct is how much of a CardStack's span has passed. Zero unless the
+	// stack contains now.
 	ElapsedPct float64
+	// ElapsedPx is ElapsedPct of WidthPx, rounded to the 0.1px the template
+	// prints. It is both the width of the shade and the NOW bar's distance into
+	// the slot, so the two cannot disagree.
+	ElapsedPx float64
 
 	startText string // start time in the configured clock format
 	// rangeText is the row's own start and end, set only on a stacked child.
@@ -178,15 +199,46 @@ type Card struct {
 type CardRow struct {
 	Cards []Card
 
-	// OffsetPx is how far the row is scrolled left, as a negative number. The
-	// template applies it as a transform, reproducing the reference's
-	// scrollLeft in a static render.
+	// OffsetPx is how far the row is scrolled left, as a negative number. It
+	// reaches the page through ScreenX, reproducing the reference's scrollLeft
+	// in a static render.
 	OffsetPx float64
 
-	// NowBarXPx is where the NOW bar is drawn, in viewport coordinates. It is
+	// NowBarXPx is the centre of the NOW bar, in viewport coordinates. It is
 	// not a constant: the bar sweeps across whichever entry contains now, and
 	// the row shifts a whole entry at a time. See BuildAgenda.
 	NowBarXPx float64
+}
+
+// ScreenX is an entry's left edge in the agenda viewport (#timeline-zone).
+// The template, the tap rects and the NOW bar all go through it.
+func (r CardRow) ScreenX(c Card) float64 {
+	return c.XPx + r.OffsetPx + 0 // + 0 normalizes negative zero
+}
+
+// daySepWidth is the stated width of a day heading with this label.
+func daySepWidth(text string) float64 {
+	switch text {
+	case "Today":
+		return DaySepTodayWidthPx
+	case "Tomorrow":
+		return DaySepTomorrowWidthPx
+	}
+	return DaySepDateWidthPx
+}
+
+// daySep builds a day heading at x.
+func daySep(x float64, text string) Card {
+	return Card{Kind: CardDaySep, XPx: x, WidthPx: daySepWidth(text), SepText: text}
+}
+
+// SepLines is a day heading's label as the lines it is set on: one for
+// "Today" and "Tomorrow", two for a dated heading, split after the weekday.
+func (c Card) SepLines() []string {
+	if day, date, ok := strings.Cut(c.SepText, ", "); ok {
+		return []string{day + ",", date}
+	}
+	return []string{c.SepText}
 }
 
 // BuildAgenda lays out timed events as cards, scrolls the row so the entry
@@ -209,7 +261,7 @@ type CardRow struct {
 // render in the ribbon above the row). clock24 selects the card time format.
 func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 	var row CardRow
-	x := 0.0
+	x := float64(CardPadPx)
 
 	// The anchor is the entry containing now. anchorIdx indexes row.Cards;
 	// anchorSweepPx is how far into that entry the bar sits. Both are resolved
@@ -255,10 +307,9 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 	// when nothing today remains -- with events still to come, the cards
 	// themselves say what day it is.
 	if len(clusters) > 0 && !anyRemainingToday(clusters, now) {
-		row.Cards = append(row.Cards, Card{
-			Kind: CardDaySep, XPx: x, WidthPx: DaySepWidthPx, SepText: "Today",
-		})
-		x += DaySepWidthPx + CardGapPx
+		sep := daySep(x, "Today")
+		row.Cards = append(row.Cards, sep)
+		x += sep.WidthPx + CardGapPx
 	}
 	for _, cluster := range clusters {
 		// The cluster's first event is its earliest -- input is sorted by start
@@ -321,14 +372,6 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 						chip.GapText = shortDuration(gap)
 					}
 					row.Cards = append(row.Cards, chip)
-					// The bar sweeps a chip it sits inside, in proportion to
-					// how much of the span has elapsed. Only reachable for a
-					// gap that does not straddle now -- the straddling case is
-					// split above and anchors between the two halves.
-					if !now.Before(prevEnd) && now.Before(e.Start) {
-						anchorIdx = len(row.Cards) - 1
-						anchorSweepPx = (now.Sub(prevEnd).Seconds() / gap.Seconds()) * GapChipWidthPx
-					}
 					x += GapChipWidthPx + CardGapPx
 				}
 			}
@@ -340,11 +383,9 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 		// ahead of hours that are still today's.
 		day := e.Start.Format("2006-01-02")
 		if day != lastDay {
-			row.Cards = append(row.Cards, Card{
-				Kind: CardDaySep, XPx: x, WidthPx: DaySepWidthPx,
-				SepText: dayHeading(e.Start, now),
-			})
-			x += DaySepWidthPx + CardGapPx
+			sep := daySep(x, dayHeading(e.Start, now))
+			row.Cards = append(row.Cards, sep)
+			x += sep.WidthPx + CardGapPx
 		}
 		lastDay = day
 		// Advance to the hull's end, never backwards. Assigning e.End here let a
@@ -360,7 +401,7 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 			slot.XPx = x
 			if isCurrent {
 				anchorIdx = len(row.Cards)
-				anchorSweepPx = slot.ElapsedPct / 100 * slot.WidthPx
+				anchorSweepPx = slot.ElapsedPx
 			} else if anchorIdx < 0 && e.Start.After(now) {
 				anchorIdx = len(row.Cards)
 				anchorSweepPx = 0
@@ -374,7 +415,7 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 			slot := buildStack(cluster, now, clock24)
 			slot.XPx = x
 			anchorIdx = len(row.Cards)
-			anchorSweepPx = slot.ElapsedPct / 100 * slot.WidthPx
+			anchorSweepPx = slot.ElapsedPx
 			row.Cards = append(row.Cards, slot)
 			x += slot.WidthPx + CardGapPx
 			continue
@@ -405,11 +446,15 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 		x += c.WidthPx + CardGapPx
 	}
 
-	// x is now the rail width. Nothing ahead means the day is over: there is no
-	// entry to sweep, so show its tail with the bar sitting past the last card.
+	// The bar may not pass this x: beyond it, it would leave the panel.
+	const barLimit = AgendaViewportPx - NowBarMarginPx
+
+	// Nothing ahead means the day is over: there is no entry to sweep, so show
+	// the row's tail with the bar sitting just past the last card.
 	if anchorIdx < 0 {
-		row.OffsetPx = min(0, AgendaViewportPx-x)
-		row.NowBarXPx = clampBarX(x - CardGapPx + row.OffsetPx + CardPadPx)
+		railEnd := x - CardGapPx
+		row.OffsetPx = min(0, barLimit-railEnd) + 0
+		row.NowBarXPx = railEnd + row.OffsetPx
 		return row
 	}
 
@@ -435,25 +480,27 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 			break
 		}
 	}
-	// Never shift right: that would open a blank strip at the left edge.
-	// The + 0 normalizes negative zero, which -0.0 formats as "-0.0px" in the
-	// template -- valid CSS, but it reads as a bug in the golden.
-	row.OffsetPx = min(0, -leftmost.XPx) + 0
+	// The leftmost entry sits CardPadPx in from the edge. Never shift right:
+	// that would open a blank strip at the left edge. The + 0 normalizes
+	// negative zero, which formats as "-0.0px" in the template -- valid CSS,
+	// but it reads as a bug in the golden.
+	row.OffsetPx = min(0, CardPadPx-leftmost.XPx) + 0
 
-	// The bar is positioned against #timeline-zone, which has no padding, while
-	// the cards sit inside #agenda-row's CardPadPx. Without that term every card
-	// renders CardPadPx right of where this arithmetic assumes and the bar
-	// misses the entry it is meant to be sweeping.
+	// The bar is the anchor's left edge plus how far now is into it, through
+	// the same mapping that places the cards.
 	anchor := row.Cards[anchorIdx]
-	row.NowBarXPx = clampBarX(anchor.XPx + row.OffsetPx + CardPadPx + anchorSweepPx)
-	return row
-}
+	row.NowBarXPx = row.ScreenX(anchor) + anchorSweepPx
 
-// clampBarX keeps the NOW bar inside the agenda viewport. The current slot is
-// duration-scaled, so a long meeting is wider than the panel and an unclamped
-// sweep would carry the bar off the right edge partway through it.
-func clampBarX(x float64) float64 {
-	return min(max(x, 0), AgendaViewportPx-NowBarMarginPx)
+	// The current slot is duration-scaled, so a long meeting is wider than the
+	// panel and the sweep would carry the bar off the right edge partway
+	// through it. Scroll the row on by the excess rather than stopping the
+	// bar: a stopped bar parts from the elapsed shade, which keeps going, and
+	// then points at a moment that is not now.
+	if over := row.NowBarXPx - barLimit; over > 0 {
+		row.OffsetPx -= over
+		row.NowBarXPx = barLimit
+	}
+	return row
 }
 
 // clusterOverlapping groups events whose spans intersect into runs, chaining
@@ -542,6 +589,7 @@ func buildStack(evs []calendar.Event, now time.Time, clock24 bool) Card {
 		slot.WidthPx = max(span.Minutes()*AgendaPxPerMin, floor)
 		if span > 0 {
 			slot.ElapsedPct = min(100, max(0, now.Sub(start).Seconds()/span.Seconds()*100))
+			slot.ElapsedPx = math.Round(slot.ElapsedPct/100*slot.WidthPx*10) / 10
 		}
 	} else {
 		slot.WidthPx = StackWidthPx
