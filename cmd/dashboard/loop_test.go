@@ -137,17 +137,131 @@ func TestStoreConfigRace(t *testing.T) {
 	<-done
 }
 
-func TestNextTickAlignsToMinute(t *testing.T) {
+// The minute's frame is started a head start before the minute, so that it is
+// finished and waiting when the minute arrives.
+func TestNextFrameStartsALeadBeforeTheMinute(t *testing.T) {
 	now := time.Date(2026, 8, 25, 10, 42, 17, 0, time.UTC)
-	if got, want := nextTick(now), 43*time.Second; got != want {
-		t.Errorf("nextTick = %v, want %v", got, want)
+	target, wait := nextFrame(now, 12*time.Second)
+	if want := time.Date(2026, 8, 25, 10, 43, 0, 0, time.UTC); !target.Equal(want) {
+		t.Errorf("target = %v, want %v", target, want)
+	}
+	if want := 31 * time.Second; wait != want {
+		t.Errorf("wait = %v, want %v", wait, want)
 	}
 }
 
-func TestNextTickAtExactBoundaryWaitsFullMinute(t *testing.T) {
+// Straight after a frame is shown on the minute, the next one is a full
+// minute away -- not the minute just shown again.
+func TestNextFrameOnTheBoundaryTargetsTheNextMinute(t *testing.T) {
 	now := time.Date(2026, 8, 25, 10, 42, 0, 0, time.UTC)
-	if got, want := nextTick(now), time.Minute; got != want {
-		t.Errorf("nextTick = %v, want %v", got, want)
+	target, wait := nextFrame(now, 12*time.Second)
+	if want := time.Date(2026, 8, 25, 10, 43, 0, 0, time.UTC); !target.Equal(want) {
+		t.Errorf("target = %v, want %v", target, want)
+	}
+	if want := 48 * time.Second; wait != want {
+		t.Errorf("wait = %v, want %v", wait, want)
+	}
+}
+
+// A render that a fetch started at :50 ends at about :00, inside the head
+// start for 10:43 or past it. The 10:43 frame must be started at once. The old
+// loop slept to 10:44 from there, and the panel showed 10:42 for all of 10:43.
+func TestNextFrameInsideTheLeadStartsAtOnce(t *testing.T) {
+	for _, sec := range []int{48, 55, 59} {
+		now := time.Date(2026, 8, 25, 10, 42, sec, 0, time.UTC)
+		target, wait := nextFrame(now, 12*time.Second)
+		if want := time.Date(2026, 8, 25, 10, 43, 0, 0, time.UTC); !target.Equal(want) {
+			t.Errorf(":%d target = %v, want %v", sec, target, want)
+		}
+		if wait != 0 {
+			t.Errorf(":%d wait = %v, want 0 -- the boundary would be drawn late or not at all", sec, wait)
+		}
+	}
+}
+
+// Whatever moments the loop comes back round at, every minute is the target
+// of some frame. This is the property the two-minute lag violated.
+func TestNextFrameNeverSkipsAMinute(t *testing.T) {
+	const lead = 12 * time.Second
+	now := time.Date(2026, 8, 25, 10, 0, 3, 0, time.UTC)
+	end := now.Add(30 * time.Minute)
+	last := now.Truncate(time.Minute)
+	for i := 0; now.Before(end); i++ {
+		target, wait := nextFrame(now, lead)
+		if got := target.Sub(last); got != time.Minute {
+			t.Fatalf("at %v the target is %v, %v after the previous one; want 1m", now, target, got)
+		}
+		last = target
+		// The frame takes 10s. Every third one is preceded by an on-demand
+		// render that pushes its start to 5s before the boundary.
+		start := now.Add(wait)
+		if i%3 == 0 {
+			start = target.Add(-5 * time.Second)
+		}
+		done := start.Add(10 * time.Second)
+		if done.Before(target) {
+			done = target // held until the minute
+		}
+		now = done
+	}
+}
+
+func TestLeadForAddsAMarginAndIsBounded(t *testing.T) {
+	if got, want := leadFor(10*time.Second), 10*time.Second+leadMargin; got != want {
+		t.Errorf("leadFor(10s) = %v, want %v", got, want)
+	}
+	if got := leadFor(5 * time.Minute); got != maxLead {
+		t.Errorf("leadFor(5m) = %v, want the %v cap; the loop would never sleep", got, maxLead)
+	}
+}
+
+// The chime loop sleeps to the next start, so the chime lands on the start
+// rather than after whatever render was in progress.
+func TestChimeWaitSleepsToTheNextStart(t *testing.T) {
+	now := time.Date(2026, 8, 25, 10, 59, 52, 0, time.UTC)
+	evs := []calendar.Event{
+		{Title: "under way", Start: now.Add(-10 * time.Minute)},
+		{Title: "all day", AllDay: true, Start: now.Add(2 * time.Second)},
+		{Title: "later", Start: now.Add(time.Hour)},
+		{Title: "next", Start: now.Add(8 * time.Second)},
+	}
+	if got, want := chimeWait(evs, now), 8*time.Second; got != want {
+		t.Errorf("chimeWait = %v, want %v", got, want)
+	}
+}
+
+// With nothing imminent it still wakes, so an event that a fetch brings in
+// shortly before its start is rung near that start.
+func TestChimeWaitIsBoundedWhenNothingIsImminent(t *testing.T) {
+	now := time.Date(2026, 8, 25, 10, 0, 0, 0, time.UTC)
+	evs := []calendar.Event{{Title: "later", Start: now.Add(time.Hour)}}
+	if got := chimeWait(evs, now); got != chimePoll {
+		t.Errorf("chimeWait = %v, want %v", got, chimePoll)
+	}
+	if got := chimeWait(nil, now); got != chimePoll {
+		t.Errorf("chimeWait(nil) = %v, want %v", got, chimePoll)
+	}
+}
+
+// A start in the same instant must not turn the loop into a spin.
+func TestChimeWaitHasAFloor(t *testing.T) {
+	now := time.Date(2026, 8, 25, 10, 0, 0, 0, time.UTC)
+	evs := []calendar.Event{{Title: "now-ish", Start: now.Add(time.Microsecond)}}
+	if got := chimeWait(evs, now); got < 10*time.Millisecond {
+		t.Errorf("chimeWait = %v, want at least 10ms", got)
+	}
+}
+
+// A request reports as a request and a timeout as a timeout: the loop draws
+// the present for one and the coming minute for the other.
+func TestWaitRenderWakeReportsWhichItWas(t *testing.T) {
+	s := NewStore(&config.Config{}, t.TempDir()+"/config.json")
+	s.RequestRender()
+	if !s.WaitRenderWake(time.Second) {
+		t.Error("WaitRenderWake = false with a request pending")
+	}
+	if s.WaitRenderWake(10 * time.Millisecond) {
+		t.Error("WaitRenderWake = true after the request was consumed")
 	}
 }
 

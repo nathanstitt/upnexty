@@ -1,8 +1,11 @@
 // Command dashboard renders the UpNext dashboard to the Luckfox framebuffer.
 //
-// A tick loop wakes each minute and rebuilds/re-renders the view. The clock
-// advances every minute by construction, so the generated HTML always differs
-// from the previous frame — there is no "skip when unchanged" fast path.
+// A loop draws one frame for each minute. The frame is started a head start
+// before the minute, drawn as that minute, and written when the minute
+// arrives, so the clock changes on the minute although a frame takes seconds
+// to draw (see nextFrame). The clock advances every minute by construction,
+// so the generated HTML always differs from the previous frame — there is no
+// "skip when unchanged" fast path.
 //
 // Two other things drive a render: the configuration portal on :80 (a
 // goroutine in this process), and taps on the panel, which open the detail
@@ -68,7 +71,15 @@ func main() {
 		"path to the Google OAuth client credentials; absent disables Google calendars")
 	touchDev := flag.String("touch", "/dev/input/event0", "touchscreen input device")
 	playChime := flag.Bool("chime", false, "play the meeting chime through the speaker and exit")
+	// Both default from the environment so they can be set on a board without
+	// editing the init script: S99zdashboard sources /etc/default/dashboard,
+	// and an `export` there reaches this process.
+	frameLog := flag.Bool("frame-log", os.Getenv("DASHBOARD_FRAME_LOG") == "1",
+		"log the timing of every frame, not only the late ones")
+	bands := flag.Int("bands", envInt("DASHBOARD_BANDS", fb.Bands),
+		"vertical strips to rasterize in parallel; 1 paints the page in one call")
 	flag.Parse()
+	fb.Bands = max(*bands, 1)
 
 	// A way to hear the chime on a board without waiting for a meeting, and
 	// without touching the running service: a second copy of the binary can
@@ -113,7 +124,7 @@ func main() {
 
 	if *once {
 		fetchAll(context.Background(), cfg, store)
-		if err := renderOnce(store.Config(), store, wc, hintTracker, nil, *fbDev, fbW, fbH, *htmlOut); err != nil {
+		if _, err := renderOnce(store.Config(), store, wc, hintTracker, nil, *fbDev, fbW, fbH, *htmlOut, time.Time{}); err != nil {
 			log.Fatalf("render: %v", err)
 		}
 		return
@@ -176,13 +187,26 @@ func main() {
 
 	// render is the one entry point both the tick loop and the touch handler
 	// use, so framebuffer writes never overlap.
-	render := func() {
+	//
+	// showAt is the minute boundary a scheduled frame is for: the frame is
+	// drawn as that minute and held until it arrives. The zero value draws the
+	// present moment and shows it at once, which is what a tap, a save and an
+	// arriving fetch want. The returned duration is the drawing time alone,
+	// without the hold, and is zero when the frame failed.
+	renderAt := func(showAt time.Time) time.Duration {
 		renderMu.Lock()
 		defer renderMu.Unlock()
-		if err := renderSafely(store.Config(), store, wc, hintTracker, ps, *fbDev, fbW, fbH, *htmlOut); err != nil {
+		ft, err := renderSafely(store.Config(), store, wc, hintTracker, ps, *fbDev, fbW, fbH, *htmlOut, showAt)
+		if err != nil {
 			log.Printf("render: %v", err)
+			return 0
 		}
+		if *frameLog || ft.late() {
+			log.Print(ft)
+		}
+		return ft.drawn()
 	}
+	render := func() { renderAt(time.Time{}) }
 
 	// Paint once before fetching so the panel shows "Fetching..." rather than
 	// staying on the previous boot's frame (or black) for the duration. The
@@ -254,18 +278,48 @@ func main() {
 			render()
 		})
 
-	// Meeting starts ring the speaker. Checked after each render rather than
-	// on its own timer so the events it sees are the ones just drawn, and it
-	// costs nothing on a board without a sound card (Play returns ErrNoCard
-	// before touching anything). The Notifier remembers what has rung, so
-	// the extra wakes a fetch or a save cause never ring twice.
-	chimer := chime.NewNotifier(time.Now())
-	player := &chime.Player{}
-	ring := func() {
-		cfg := store.Config()
-		if !cfg.Sound.ChimeEnabled() {
-			return
+	// Meeting starts ring the speaker, on a timer of their own. The check used
+	// to run after each render, which put every chime a full frame (~10s)
+	// after the start, and a minute later still when a boundary was skipped.
+	go chimeLoop(store, chime.NewNotifier(time.Now()), &chime.Player{})
+
+	// Keep the system clock right: nothing else on the board does after boot.
+	go clockSyncLoop(execRun, clockHosts, clockSyncInterval)
+
+	lead := initialLead
+	for {
+		target, wait := nextFrame(time.Now(), lead)
+		// Woken early by a save or an arriving fetch: draw the present. Inside
+		// the lead (wait == 0) the scheduled frame is about to read the same
+		// store, so a pending request is left for after it rather than
+		// spending the head start on a frame that the next one replaces.
+		if wait > 0 {
+			if store.WaitRenderWake(wait) {
+				render()
+			}
+			// Work the target out again after any sleep, rather than drawing
+			// the one chosen before it. The timer counts real time and the
+			// target is wall-clock time, so a clock that is set during the
+			// sleep leaves the old target minutes stale: when board 1's clock
+			// was stepped forward 1m55s, the frame already waiting was drawn
+			// as 18:49 and shown at 18:50:54.
+			continue
 		}
+		if d := renderAt(target); d > 0 {
+			lead = leadFor(d)
+		}
+	}
+}
+
+// chimeLoop rings the speaker when a timed, unmuted event starts.
+//
+// It sleeps to the next start rather than polling, so the chime lands on the
+// start and is independent of how long a frame takes. It is the only user of
+// n, which is why Notifier needs no lock. It costs nothing on a board without
+// a sound card: Play returns ErrNoCard before touching anything.
+func chimeLoop(store *Store, n *chime.Notifier, player *chime.Player) {
+	for {
+		cfg := store.Config()
 		evs, _, _ := store.Snapshot()
 		// Hidden events do not ring: a mute means "not for me".
 		visible := evs[:0:0]
@@ -274,29 +328,58 @@ func main() {
 				visible = append(visible, e)
 			}
 		}
-		due := chimer.Due(visible, time.Now())
-		if len(due) == 0 {
-			return
-		}
-		go func() {
-			for _, e := range due {
+		now := time.Now()
+		if cfg.Sound.ChimeEnabled() {
+			// Played here rather than on another goroutine: Play takes ~1.5s,
+			// and an event that starts during it is still inside Grace when
+			// the loop comes back round.
+			for _, e := range n.Due(visible, now) {
 				if err := player.Play(context.Background()); err != nil {
 					if !errors.Is(err, chime.ErrNoCard) {
 						log.Printf("chime for %q: %v", e.Title, err)
 					}
-					return
+					break
 				}
 			}
-		}()
+		}
+		time.Sleep(chimeWait(visible, time.Now()))
 	}
+}
 
-	for {
-		// Woken early by a save or an arriving fetch; otherwise this is the
-		// once-a-minute clock tick.
-		store.WaitRenderWake(nextTick(time.Now()))
-		render()
-		ring()
+// frameTiming is one frame's schedule and where its time went.
+type frameTiming struct {
+	stamp  time.Time // the moment the frame depicts
+	showAt time.Time // the boundary it was held for; zero for an immediate frame
+	start  time.Time
+	shown  time.Time // when the write to the framebuffer returned
+
+	layout, raster, pack, hold, write time.Duration
+}
+
+// drawn is the time spent producing the frame, without the hold. It is what
+// the next frame's head start is sized from.
+func (f frameTiming) drawn() time.Duration {
+	return f.shown.Sub(f.start) - f.hold
+}
+
+// late reports a scheduled frame that reached the panel more than a second
+// after its minute. Those are always logged; a healthy frame is logged only
+// with -frame-log, because a line a minute forever is a slow leak on a 50MB
+// partition.
+func (f frameTiming) late() bool {
+	return !f.showAt.IsZero() && f.shown.Sub(f.showAt) > time.Second
+}
+
+func (f frameTiming) String() string {
+	const hms = "15:04:05.000"
+	ms := func(d time.Duration) int64 { return d.Milliseconds() }
+	kind := "now"
+	if !f.showAt.IsZero() {
+		kind = fmt.Sprintf("sched late=%dms", ms(f.shown.Sub(f.showAt)))
 	}
+	return fmt.Sprintf("frame stamp=%s start=%s shown=%s %s layout=%dms raster=%dms pack=%dms hold=%dms write=%dms draw=%dms",
+		f.stamp.UTC().Format("15:04:05"), f.start.UTC().Format(hms), f.shown.UTC().Format(hms), kind,
+		ms(f.layout), ms(f.raster), ms(f.pack), ms(f.hold), ms(f.write), ms(f.drawn()))
 }
 
 // applyStartupBrightness writes v to the panel's sysfs backlight control once
@@ -329,10 +412,13 @@ func applyStartupBrightness(path string, v int) error {
 // failing fast at startup (see main): that is a misconfiguration, not a
 // transient bad frame, so refusing to start is the right response for it.
 // This recover is for everything else.
-func renderSafely(cfg *config.Config, store *Store, wc *wifi.Client, hintTracker *setupHintTracker, ps *portal.Server, dev string, fbW, fbH int, htmlOut string) error {
-	return recoverRender(func() error {
-		return renderOnce(cfg, store, wc, hintTracker, ps, dev, fbW, fbH, htmlOut)
+func renderSafely(cfg *config.Config, store *Store, wc *wifi.Client, hintTracker *setupHintTracker, ps *portal.Server, dev string, fbW, fbH int, htmlOut string, showAt time.Time) (ft frameTiming, err error) {
+	err = recoverRender(func() error {
+		var err error
+		ft, err = renderOnce(cfg, store, wc, hintTracker, ps, dev, fbW, fbH, htmlOut, showAt)
+		return err
 	})
+	return ft, err
 }
 
 // renderMu serializes framebuffer writes. Two things trigger a render -- the
@@ -456,12 +542,21 @@ func hint(mac string) *model.SetupHint {
 }
 
 // renderOnce builds the model, renders HTML, and blits it to the framebuffer.
-func renderOnce(cfg *config.Config, store *Store, wc *wifi.Client, hintTracker *setupHintTracker, ps *portal.Server, dev string, fbW, fbH int, htmlOut string) error {
+//
+// A zero showAt draws the present moment and writes it at once. Otherwise the
+// frame depicts showAt -- the clock, the NOW bar and every countdown are
+// computed for that instant -- and the finished buffer is held until showAt
+// before it is written, so the panel changes on the minute. A frame that is
+// not ready by then is written as soon as it is.
+func renderOnce(cfg *config.Config, store *Store, wc *wifi.Client, hintTracker *setupHintTracker, ps *portal.Server, dev string, fbW, fbH int, htmlOut string, showAt time.Time) (frameTiming, error) {
+	ft := frameTiming{start: time.Now(), showAt: showAt}
+	ft.stamp = showAt
+	if showAt.IsZero() {
+		ft.stamp = ft.start
+	}
 	evs, wx, errs := store.Snapshot()
 
-	// One wpa_cli subprocess per render tick (once a minute; see nextTick),
-	// not tighter -- renderOnce is only ever called from the once-per-minute
-	// service loop or the single -once invocation.
+	// One wpa_cli subprocess per render, which is about once a minute.
 	status, statusErr := wc.Status()
 	setup := hintTracker.Update(status, statusErr, wc.MAC())
 
@@ -492,7 +587,7 @@ func renderOnce(cfg *config.Config, store *Store, wc *wifi.Client, hintTracker *
 		}
 	}
 
-	vm := model.Build(time.Now(), cfg, evs, wx, errs, setup)
+	vm := model.Build(ft.stamp, cfg, evs, wx, errs, setup)
 	// The dialog is interactive state, not derived data, so it is attached
 	// after Build rather than passed into it.
 	vm.Dialog = currentDialog()
@@ -520,7 +615,7 @@ func renderOnce(cfg *config.Config, store *Store, wc *wifi.Client, hintTracker *
 
 	html, err := view.Render(vm)
 	if err != nil {
-		return err
+		return ft, err
 	}
 	if htmlOut != "" {
 		if err := os.WriteFile(htmlOut, []byte(html), 0o644); err != nil {
@@ -528,29 +623,42 @@ func renderOnce(cfg *config.Config, store *Store, wc *wifi.Client, hintTracker *
 		}
 	}
 
-	// omnidoc discards the context on the HTML render path (see
-	// docs/omnidoc-gaps.md §7), so this ctx cannot actually cancel a hung
-	// render today. It is still passed through so the call becomes correctly
-	// cancellable for free once that's fixed upstream; a goroutine-based
-	// timeout wrapper to fake cancellation was deliberately ruled out.
+	// omnidoc honors the context at open and around the paint, so this bounds
+	// a wedged render.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// The font loader serves the embedded @font-face files; without it the
 	// panel silently falls back to DejaVu (see view.FontLoader).
-	img, err := fb.RenderHTML(ctx, []byte(html), pageW, pageH,
+	img, tm, err := fb.RenderHTMLTimed(ctx, []byte(html), pageW, pageH,
 		omnidoc.WithResourceLoader(view.FontLoader()))
+	ft.layout, ft.raster = tm.Layout, tm.Raster
 	if err != nil {
-		return err
+		return ft, err
 	}
 
 	// fb.Pack's dimension check was validated once against fbW/fbH at startup
 	// (see main), so this call should never hit its panic path in practice —
 	// fbW/fbH/rotate/pageW/pageH are all fixed for the process lifetime. If it
 	// somehow does, renderSafely's recover keeps the loop alive regardless.
-	if err := fb.Write(dev, fb.Pack(img, fbW, fbH, rotate)); err != nil {
-		return err
+	t0 := time.Now()
+	buf := fb.Pack(img, fbW, fbH, rotate)
+	ft.pack = time.Since(t0)
+
+	// Hold a frame drawn for a minute that has not arrived. The wait is read
+	// off the wall clock, so it is capped: a clock stepped backwards while the
+	// frame was drawing must not park the render lock for the size of the step.
+	if !showAt.IsZero() {
+		if d := min(time.Until(showAt), maxLead); d > 0 {
+			time.Sleep(d)
+			ft.hold = d
+		}
 	}
-	return nil
+
+	t0 = time.Now()
+	err = fb.Write(dev, buf)
+	ft.shown = time.Now()
+	ft.write = ft.shown.Sub(t0)
+	return ft, err
 }
 
 // fetchFunc runs one fetch attempt and reports whether it succeeded.
@@ -738,6 +846,15 @@ func resetQuoteFetch() {
 	quoteMu.Lock()
 	quoteFetching = false
 	quoteMu.Unlock()
+}
+
+// envInt reads an integer from the environment, or def when the variable is
+// unset or not a number.
+func envInt(name string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(name)); err == nil {
+		return v
+	}
+	return def
 }
 
 // hostname returns the board's name for the device sheet, or "" if it cannot

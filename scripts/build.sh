@@ -51,4 +51,12 @@ for pkg in "$@"; do
 	name="$(basename "$pkg")"
 	file "$OUT/$name" | grep -q "ELF 32-bit LSB.*ARM" ||
 		die "$name is not a 32-bit ARM binary -- check GOARCH"
+	# Go 1.26 and later use the Green Tea collector unless told not to, and
+	# it corrupts the heap on this board (see common.sh). Go 1.25 has no such
+	# collector, so it carries no flag and is accepted.
+	ver="$(go version "$OUT/$name")"
+	case "$ver" in
+		*nogreenteagc* | *go1.25.*) ;;
+		*) die "$name was built with the Green Tea collector ($ver)" ;;
+	esac
 done

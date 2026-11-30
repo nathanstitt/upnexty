@@ -173,13 +173,17 @@ func (s *Store) RequestRender() {
 	}
 }
 
-// WaitRenderWake blocks until a render is requested or d elapses.
-func (s *Store) WaitRenderWake(d time.Duration) {
+// WaitRenderWake blocks until a render is requested or d elapses, reporting
+// whether it was a request. The render loop draws an immediate frame for a
+// request and the next minute's frame for a timeout.
+func (s *Store) WaitRenderWake(d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-s.renderWake:
+		return true
 	case <-t.C:
+		return false
 	}
 }
 
@@ -308,8 +312,66 @@ func (s *Store) CalendarPending() bool {
 	return !s.evFetched
 }
 
-// nextTick returns the delay until the next minute boundary, so the clock
-// changes on the minute rather than drifting.
-func nextTick(now time.Time) time.Duration {
-	return now.Truncate(time.Minute).Add(time.Minute).Sub(now)
+// A frame takes several seconds to draw, so the minute's frame is started
+// ahead of the minute and held until the minute arrives. Starting on the
+// boundary instead put the new minute on the panel a full render late, and
+// rang the chime later still.
+const (
+	// initialLead is the head start before any frame has been timed. A full
+	// frame measured ~10.3s on the board.
+	initialLead = 12 * time.Second
+	// leadMargin is added to the last frame's duration: renders vary by a few
+	// hundred milliseconds, and a frame that finishes late is shown late.
+	leadMargin = 1500 * time.Millisecond
+	// maxLead keeps a pathological frame time from pushing the start so far
+	// ahead that the loop renders back to back and never sleeps.
+	maxLead = 50 * time.Second
+)
+
+// leadFor turns the duration of the last scheduled frame into the head start
+// for the next one.
+func leadFor(lastFrame time.Duration) time.Duration {
+	return min(lastFrame+leadMargin, maxLead)
+}
+
+// nextFrame returns the minute boundary the next scheduled frame is for, and
+// how long to wait before starting to draw it.
+//
+// The boundary is always the next one after now, and the wait is zero when
+// now is already inside the lead. That is what stops a boundary being skipped:
+// the loop used to sleep to the next boundary after every render, so a render
+// that a fetch started at :55 finished after :00 and the loop then slept to
+// the minute after, leaving the clock a minute behind for that whole minute.
+// Here the :00 frame is started at once instead, and is a few seconds late
+// rather than absent.
+func nextFrame(now time.Time, lead time.Duration) (target time.Time, wait time.Duration) {
+	target = now.Truncate(time.Minute).Add(time.Minute)
+	wait = target.Add(-lead).Sub(now)
+	if wait < 0 {
+		wait = 0
+	}
+	return target, wait
+}
+
+// chimePoll bounds chimeWait, so an event that arrives in a fetch less than a
+// minute before it starts is still rung close to its start.
+const chimePoll = 15 * time.Second
+
+// chimeWait returns how long the chime loop sleeps: until the earliest timed
+// event that has not started yet, and never longer than chimePoll. Sleeping
+// to the start itself is what rings on the second rather than at whatever
+// moment a render happened to finish.
+func chimeWait(events []calendar.Event, now time.Time) time.Duration {
+	wait := chimePoll
+	for _, e := range events {
+		if e.AllDay || !e.Start.After(now) {
+			continue
+		}
+		if d := e.Start.Sub(now); d < wait {
+			wait = d
+		}
+	}
+	// A timer can fire a hair before the wall clock reaches the start; the
+	// floor turns that into one short extra sleep rather than a spin.
+	return max(wait, 10*time.Millisecond)
 }

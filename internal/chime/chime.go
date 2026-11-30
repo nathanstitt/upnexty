@@ -92,11 +92,12 @@ func WAV() []byte {
 	return append(hdr, pcm...)
 }
 
-// Grace is how far past its start an event may still be chimed. The render
-// tick fires at the top of the minute but can arrive late behind a ten-second
-// frame, and a wake from an arriving fetch can land anywhere in the minute;
-// this window catches both without reaching back to events that started
-// while nobody was listening.
+// Grace is how far past its start an event may still be chimed. The caller
+// sleeps to each start, so it normally asks within milliseconds of one; the
+// window is for the cases where it could not -- an event that a fetch brought
+// in after it had started, a start that fell while another chime was playing,
+// a stalled process -- without reaching back to events that started while
+// nobody was listening.
 const Grace = 90 * time.Second
 
 // Notifier decides which event starts are due a chime, once each.

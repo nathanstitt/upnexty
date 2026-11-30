@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -317,6 +318,37 @@ func TestBuildKeepsMutesStableAcrossZoneConversion(t *testing.T) {
 		if c.Kind == CardEvent || c.Kind == CardStack {
 			t.Fatalf("muted event still rendered as %v", c.Kind)
 		}
+	}
+}
+
+// The ribbon has no date labels, so an all-day event on another day must not
+// show there: one a week out read as today's.
+func TestBuildShowsOnlyTodaysAllDayEvents(t *testing.T) {
+	cfg := zonedConfig(t)
+	loc, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Skipf("tzdata unavailable: %v", err)
+	}
+	// 9pm Friday local is already Saturday in UTC.
+	now := time.Date(2026, 10, 3, 2, 0, 0, 0, time.UTC)
+	day := func(d int) time.Time { return time.Date(2026, 10, d, 0, 0, 0, 0, loc) }
+	evs := []calendar.Event{
+		{Title: "yesterday", AllDay: true, Start: day(1), End: day(2)},
+		{Title: "today", AllDay: true, Start: day(2), End: day(3)},
+		{Title: "spans today", AllDay: true, Start: day(1), End: day(4)},
+		{Title: "tomorrow", AllDay: true, Start: day(3), End: day(4)},
+		{Title: "next friday", AllDay: true, Start: day(9), End: day(10)},
+	}
+
+	vm := Build(now, cfg, evs, nil, nil, nil)
+
+	var got []string
+	for _, e := range vm.AllDay {
+		got = append(got, e.Title)
+	}
+	want := []string{"spans today", "today"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("AllDay = %v, want %v", got, want)
 	}
 }
 

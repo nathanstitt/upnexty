@@ -12,6 +12,13 @@ export GOOS=linux
 export GOARCH=arm
 export GOARM=7
 export CGO_ENABLED=0
+# No Green Tea collector. It is the default from Go 1.26 and it corrupts the
+# Go heap on this board: the dashboard dies with runtime faults such as
+# "sweep increased allocation count" or "index out of range" in mheap
+# (docs/lockups.md section 16; seen again 2026-11-12 on a Go 1.27.1 build made
+# without this line). If a future Go removes the opt-out, the build fails
+# here, which is the wanted result: use an older toolchain, do not delete this.
+export GOEXPERIMENT=nogreenteagc
 # Strip debug info by default: it is ~6MB of a ~24MB binary and the rootfs has
 # ~45MB free (not the ~90MB this comment used to claim).
 #

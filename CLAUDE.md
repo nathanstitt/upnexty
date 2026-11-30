@@ -159,7 +159,8 @@ adb shell /root/html2fb -rotate 270 /root/page.html
 Nothing else is needed for Go work — no Docker, no SDK, no network on the board.
 
 Cross-compile settings (in `scripts/common.sh`): `GOOS=linux GOARCH=arm GOARM=7
-CGO_ENABLED=0`, stripped with `-ldflags="-s -w"`. **`CGO_ENABLED=0` matters** —
+CGO_ENABLED=0 GOEXPERIMENT=nogreenteagc`, stripped with `-ldflags="-s -w"`.
+`nogreenteagc` is required (see Dashboard). **`CGO_ENABLED=0` matters** —
 a static binary has no libc dependency, so it doesn't care what Buildroot ships.
 
 Build a package from elsewhere:
@@ -378,6 +379,10 @@ authority` — so the dashboard connects and still shows STALE.
 
 **The clock** has no RTC and boots at 1970. There is no `ntpd`/`ntpdate`/
 `chrony`, but `rdate` is present; `S99wlan0` uses it once an address exists.
+The dashboard runs `rdate -s` again each hour (`cmd/dashboard/timesync.go`),
+because the clock drifts: board 1 was 1m54s slow after 30 days of uptime
+(2026-11-12), which showed as a late clock and a late chime. `rdate` is good
+to about one second.
 The system stays on UTC — the dashboard converts via its configured timezone.
 
 Verified from a cold boot: modules auto-load, `wlan0` associates, DHCP lease,
@@ -466,7 +471,51 @@ picks up the new binary immediately, so a one-shot render can look correct while
 the panel still shows the old frame. Restart the service, then verify against
 `/dev/fb0` rather than a `--once` capture.
 
-**A frame takes ~10.3s on the board** (measured 2026-08-31, three consecutive
+**A frame takes ~4.7s on the board** (measured 2026-11-12 on `upnext-h`,
+omnidoc `9f5ca8f`, Go 1.27.1: layout ~0.57s, raster ~3.9s, pack ~0.22s, write
+~7ms). The ~10.3s figure below is from 2026-08-31 and is no longer correct for
+this board. Set `export DASHBOARD_FRAME_LOG=1` in `/etc/default/dashboard` to
+log each frame's timing; without it, only a scheduled frame that is more than
+1s late is logged.
+
+**The minute's frame is drawn before the minute.** The loop starts each frame
+a head start before the boundary (the last frame's duration + 1.5s), draws it
+as that minute, and holds the buffer until the boundary (`nextFrame` in
+`cmd/dashboard/loop.go`). Measured: the write returns 7–9ms after `:00`. Before
+2026-11-12 the frame was started on the boundary, so the clock changed a full
+render late, and a render that a fetch started near `:55` made the loop skip
+the next boundary. A frame from a tap, a save or a fetch is drawn for the
+present moment and written immediately.
+
+**Parallel rasterization is off, and is not proven safe.** `fb.Bands`
+(`-bands`, `DASHBOARD_BANDS`) paints the page as vertical strips on separate
+cores. With 3 strips on 2026-11-12 the raster went from 3.9s to 2.3s and
+`VmHWM` from 55MB to 101MB. The first frame crashed in the Go allocator, but
+that binary had the Green Tea collector (next paragraph), and a one-band
+frame crashed the same way later, so the crash says nothing about the bands.
+They have not been run on a build without Green Tea. The default is 1.
+
+**A board build must not use the Green Tea collector.** `scripts/common.sh`
+exports `GOEXPERIMENT=nogreenteagc` and `scripts/build.sh` refuses a binary
+without it. Before 2026-11-12 the script used the host Go as it was, and a Go
+1.27.1 build died twice in 40 minutes on `upnext-h` with `fatal error: index
+out of range` in `mheap.allocMSpanLocked` and `fatal error: sweep increased
+allocation count`. This is the fault that `docs/lockups.md` section 16 found
+in September. Check a binary with `go version <file>`: it must say
+`X:nogreenteagc`.
+
+**`S99zdashboard restart` was followed by a hang three times on 2026-11-12.**
+Six restarts in 45 minutes on `upnext-h`; three were followed within seconds
+to minutes by a hang and a watchdog reset. The third left a trace in
+`/sys/fs/pstore/console-ramoops-0`: `Bad mode in interrupt handler detected`,
+`Internal error: Oops - BUG`, in `swapper/0` at `__irq_invalid`, 17s after the
+console lines that `stop` and `start` cause (`switching to colour frame buffer
+device`, then `dummy device`). All three were with a Green Tea binary. Not
+investigated further. To put a new binary in service without the console
+rebind, swap the file and `kill` the dashboard; the supervisor starts the new
+one in 5–10s and files the old log under `/root/crashes`.
+
+An older measurement: **~10.3s** (2026-08-31, three consecutive
 `--once` runs: 10.1 / 10.3 / 10.4s, including the calendar and weather fetches).
 The same document rasterizes in 172ms on an M4 Pro, so this is the renderer on a
 1.2GHz Cortex-A7, not the network.
@@ -588,8 +637,10 @@ and running `start`; the reboot path is untested until the soak ends.
 **Meeting chime.** `internal/chime` synthesizes a short C5-E5-G5 bell
 arpeggio (1.4s, 22.05kHz mono, ~60KB, written to `/tmp` on first use) and
 plays it through `aplay` when a timed, unmuted event's start minute arrives.
-The check runs after every render; `chime.Notifier` rings each start once,
-tolerates a late tick (90s grace), and ignores events already under way at
+`chimeLoop` in `cmd/dashboard` sleeps until the next start and is independent
+of the render loop, so a chime is not delayed by a frame. (Not yet heard on
+hardware after this change of 2026-11-12.) `chime.Notifier` rings each start
+once, has a 90s grace, and ignores events already under way at
 boot. Without a sound card `Play` returns `ErrNoCard` before doing anything,
 so a speakerless board is silent and logs nothing. `"sound": {"chime": false}`
 in `config.json` turns it off. Hear it on a board without touching the

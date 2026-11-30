@@ -10,6 +10,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/nathanstitt/omnidoc/pkg/omnidoc"
 )
@@ -46,6 +48,34 @@ func Geometry(dev string) (int, int, error) {
 // pathological document, so the non-context OpenHTMLBytes would leave a wedged
 // render burning one of the board's three cores with no way to stop it.
 func RenderHTML(ctx context.Context, html []byte, pageW, pageH int, opts ...omnidoc.HTMLOption) (image.Image, error) {
+	img, _, err := RenderHTMLTimed(ctx, html, pageW, pageH, opts...)
+	return img, err
+}
+
+// Bands is how many vertical strips RenderHTML paints in parallel. The paint
+// is single-threaded inside omnidoc and is ~88% of a frame, so on the board's
+// three cores the other two sit idle through it. A laid-out Document is safe
+// for concurrent use and RasterizePageRegion returns pixels identical to the
+// same crop of RasterizePage, so strips painted side by side assemble into
+// the same image. 1 keeps the single RasterizePage call.
+//
+// The default is 1 because 3 is not proven on the board. Measured on
+// upnext-h, 2026-11-12: three strips cut the paint from 3.9s to 2.3s and
+// raised peak memory from 55MB to 101MB. That run crashed in the Go
+// allocator, but the binary had the Green Tea collector, which crashes this
+// board with one strip too, so the crash does not count against the strips.
+// They have not been run on a build without Green Tea. See docs/TODO.md.
+var Bands = 1
+
+// Timing is where one RenderHTML call spent its time.
+type Timing struct {
+	Layout time.Duration // parse, cascade and layout (OpenHTMLBytes)
+	Raster time.Duration // paint
+}
+
+// RenderHTMLTimed is RenderHTML that also reports the time each stage took.
+func RenderHTMLTimed(ctx context.Context, html []byte, pageW, pageH int, opts ...omnidoc.HTMLOption) (image.Image, Timing, error) {
+	var tm Timing
 	all := append([]omnidoc.HTMLOption{
 		omnidoc.WithPageSize(float64(pageW), float64(pageH)),
 		// omnidoc's v1 surface (PR #173) dropped the *Context constructors and
@@ -53,17 +83,64 @@ func RenderHTML(ctx context.Context, html []byte, pageW, pageH int, opts ...omni
 		// only the spelling moved.
 		omnidoc.WithContext(ctx),
 	}, opts...)
+	t0 := time.Now()
 	doc, err := omnidoc.OpenHTMLBytes(html, all...)
+	tm.Layout = time.Since(t0)
 	if err != nil {
-		return nil, fmt.Errorf("layout: %w", err)
+		return nil, tm, fmt.Errorf("layout: %w", err)
 	}
-	img, err := doc.RasterizePage(ctx, 0, omnidoc.RasterOptions{
-		MaxWidthPx: pageW, MaxHeightPx: pageH, Background: color.White,
-	})
+	ro := omnidoc.RasterOptions{MaxWidthPx: pageW, MaxHeightPx: pageH, Background: color.White}
+	t0 = time.Now()
+	var img image.Image
+	if Bands > 1 {
+		img, err = rasterizeBands(ctx, doc, pageW, pageH, Bands, ro)
+	} else {
+		img, err = doc.RasterizePage(ctx, 0, ro)
+	}
+	tm.Raster = time.Since(t0)
 	if err != nil {
-		return nil, fmt.Errorf("rasterize: %w", err)
+		return nil, tm, fmt.Errorf("rasterize: %w", err)
 	}
-	return img, nil
+	return img, tm, nil
+}
+
+// rasterizeBands paints the page as n vertical strips, one goroutine each, and
+// assembles them. Vertical rather than horizontal because the page is 1920
+// wide and 480 tall: the content is spread along x, so strips of x divide the
+// work more evenly than strips of y would.
+func rasterizeBands(ctx context.Context, doc *omnidoc.Document, pageW, pageH, n int, ro omnidoc.RasterOptions) (image.Image, error) {
+	out := image.NewRGBA(image.Rect(0, 0, pageW, pageH))
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		region := image.Rect(pageW*i/n, 0, pageW*(i+1)/n, pageH)
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			// A panic on another goroutine cannot be recovered by the caller,
+			// and the render loop depends on recovering from a bad frame.
+			defer func() {
+				if r := recover(); r != nil {
+					errs[i] = fmt.Errorf("band %d: panic: %v", i, r)
+				}
+			}()
+			band, err := doc.RasterizePageRegion(ctx, 0, region, ro)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			// The strips do not overlap, so the concurrent draws into out
+			// touch disjoint pixels.
+			draw.Draw(out, region, band, region.Min, draw.Src)
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // Pack converts an image to XR24 bytes for a fbW x fbH framebuffer, rotating

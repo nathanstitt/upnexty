@@ -211,10 +211,19 @@ func Build(now time.Time, c *config.Config, evs []calendar.Event, w *weather.Wea
 		sorted = kept
 	}
 
+	// The all-day ribbon has no date labels, so it shows only events that
+	// cover today. The fetch window runs a week ahead, and without this an
+	// all-day event next Friday read as one for today. End is exclusive: a
+	// one-day event ends at the next midnight.
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	tomorrow := today.AddDate(0, 0, 1)
+
 	var timed []calendar.Event
 	for _, e := range sorted {
 		if e.AllDay {
-			vm.AllDay = append(vm.AllDay, e)
+			if e.Start.Before(tomorrow) && e.End.After(today) {
+				vm.AllDay = append(vm.AllDay, e)
+			}
 		} else {
 			timed = append(timed, e)
 		}
