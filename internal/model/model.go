@@ -218,8 +218,20 @@ func Build(now time.Time, c *config.Config, evs []calendar.Event, w *weather.Wea
 	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
 	tomorrow := today.AddDate(0, 0, 1)
 
-	var timed []calendar.Event
+	// timed carries cancelled events, for the card row to strike through;
+	// active does not, and is what every schedule question below is asked of.
+	// A cancelled meeting must not be NEXT, must not end a FREE FOR, and must
+	// not be counted down to.
+	var timed, active []calendar.Event
 	for _, e := range sorted {
+		if e.AllDay && e.Cancelled {
+			// The ribbon has no struck-through form; a cancelled all-day entry
+			// is simply not shown.
+			continue
+		}
+		if !e.AllDay && e.Active() {
+			active = append(active, e)
+		}
 		if e.AllDay {
 			if e.Start.Before(tomorrow) && e.End.After(today) {
 				vm.AllDay = append(vm.AllDay, e)
@@ -230,10 +242,10 @@ func Build(now time.Time, c *config.Config, evs []calendar.Event, w *weather.Wea
 	}
 
 	// Next up: an in-progress event wins over the next one to start.
-	for i := range timed {
-		if timed[i].End.After(now) {
-			vm.NextEvent = &timed[i]
-			vm.UntilNext = untilText(now, timed[i].Start)
+	for i := range active {
+		if active[i].End.After(now) {
+			vm.NextEvent = &active[i]
+			vm.UntilNext = untilText(now, active[i].Start)
 			break
 		}
 	}
@@ -243,11 +255,11 @@ func Build(now time.Time, c *config.Config, evs []calendar.Event, w *weather.Wea
 	// the same-day guard on FREE FOR), and a date is a question about a wall
 	// clock. Passing the UTC value rolled the day over at 7pm local here.
 	vm.Agenda = BuildAgenda(timed, local, clock24)
-	vm.NowBlock = BuildNowBlock(timed, local, clock24)
+	vm.NowBlock = BuildNowBlock(active, local, clock24)
 
 	// The weather chart keeps its own window: it spans hours, while the agenda
 	// is a card row with no time scale at all.
-	vm.Window = ComputeWindow(timed, now, TrackWidth, defaultWindow)
+	vm.Window = ComputeWindow(active, now, TrackWidth, defaultWindow)
 	return vm
 }
 

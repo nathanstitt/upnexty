@@ -172,13 +172,24 @@
           {{if .ElapsedPx}}<div class="evt-elapsed" style="width:{{px .ElapsedPx}}"></div>{{end}}
         </div>
         {{else}}
-        <div class="evt{{.StateClass}}{{if .Ghost}} ghost{{end}}"
+        <div class="evt{{.StateClass}}{{if .Ghost}} ghost{{end}}{{if .Event.Cancelled}} cancelled{{end}}"
              style="left:{{px ($.VM.Agenda.ScreenX .)}};width:{{px .WidthPx}};border-top-color:{{.Event.Color}}">
           <div class="evt-title">{{.Event.Title}}</div>
           <div class="evt-time">{{.StartText}}</div>
           <div class="evt-meta">{{.DurationText}}</div>
           {{if .Badge}}<div class="evt-badge {{.BadgeClass}}">{{.Badge}}</div>{{end}}
         </div>
+        {{if .Event.Cancelled}}
+        {{/* The slash is a row entry of its own over the card, not a child of
+             it. Inside the card (a flex box) this engine measures an absolute
+             child's offsets from the content box, so a slash placed at 0,0 began
+             at the padding. The row is not flex, and the same left and width
+             put it exactly over the card in this engine and in a browser.
+             Pixel coordinates because neither a percentage coordinate nor a
+             percentage-sized svg draws here; stroke as attributes because the
+             stylesheet does not reach inside an inline svg. */}}
+        <div class="evt-slash" style="left:{{px ($.VM.Agenda.ScreenX .)}};width:{{px .WidthPx}}"><svg width="{{.WidthPx}}" height="{{.HeightPx}}"><line x1="0" y1="{{.HeightPx}}" x2="{{.WidthPx}}" y2="0" stroke="#ef4444" stroke-width="5" stroke-linecap="round"/></svg></div>
+        {{end}}
         {{end}}
       {{else}}
         <div class="agenda-empty">{{if .VM.Loading}}Fetching calendar&hellip;{{else}}No more events today{{end}}</div>

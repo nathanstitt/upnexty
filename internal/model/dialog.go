@@ -118,6 +118,9 @@ func EventDialog(e calendar.Event, clock24 bool, muted bool) Dialog {
 	if e.Calendar != "" {
 		d.Rows = append(d.Rows, DialogRow{Label: "Calendar", Value: e.Calendar})
 	}
+	if e.Cancelled {
+		d.Rows = append(d.Rows, DialogRow{Label: "Status", Value: "Cancelled"})
+	}
 	if s := rsvpLabel(e.Status); s != "" {
 		d.Rows = append(d.Rows, DialogRow{Label: "RSVP", Value: s})
 	}

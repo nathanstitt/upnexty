@@ -595,3 +595,28 @@ func TestFetchTreatsEmptyKindAsICal(t *testing.T) {
 		t.Error("iCal path returned no events for a fixture that has them")
 	}
 }
+
+// A VEVENT with STATUS:CANCELLED is kept, marked, only when the owner had
+// accepted it; otherwise it is dropped like a declined one.
+func TestICalCancelledKeptOnlyWhenAccepted(t *testing.T) {
+	loc := time.UTC
+	now := time.Date(2026, 9, 14, 8, 0, 0, 0, loc)
+	mk := func(partstat string) *icalVEvent {
+		return &icalVEvent{single: map[string]icalProp{
+			"SUMMARY": {value: "Sync"},
+			"STATUS":  {value: "CANCELLED"},
+			"DTSTART": {value: "20260914T150000Z"},
+			"DTEND":   {value: "20260914T153000Z"},
+			"UID":     {value: "u1"},
+		}, multi: map[string][]icalProp{
+			"ATTENDEE": {{value: "mailto:me@example.com", params: map[string]string{"PARTSTAT": partstat}}},
+		}}
+	}
+	got := icalExpand(mk("ACCEPTED"), "Cal", "#fff", now, now.AddDate(0, 0, 7), nil, "me@example.com", loc)
+	if len(got) != 1 || !got[0].Cancelled {
+		t.Fatalf("accepted+cancelled: got %+v, want one Cancelled event", got)
+	}
+	if got := icalExpand(mk("NEEDS-ACTION"), "Cal", "#fff", now, now.AddDate(0, 0, 7), nil, "me@example.com", loc); len(got) != 0 {
+		t.Errorf("unanswered+cancelled: got %d events, want 0", len(got))
+	}
+}

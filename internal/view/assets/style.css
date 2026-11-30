@@ -586,6 +586,20 @@ html, body {
 .evt.past .evt-title { color: var(--text-mid); font-weight: 500; }
 .evt.past .evt-time { color: var(--text-mid); font-weight: 400; }
 
+/* Cancelled after the owner accepted it: shown so the freed slot is explained,
+   struck through so it is not read as a meeting. Dimmed by colour, not
+   opacity: this engine ignores opacity entirely (probed 2026-11-30 on a
+   class, a compound class and an inline style; all three painted at full
+   strength). */
+.evt.cancelled .evt-title { color: var(--text-mid); font-weight: 500; }
+.evt.cancelled .evt-time { color: var(--text-mid); font-weight: 400; }
+/* A row entry laid over the cancelled card; see the template for why it is
+   not inside the card. */
+.evt-slash {
+  position: absolute; top: 10px; height: 218px;
+  z-index: 2;
+}
+
 /* The in-progress card is the one the NOW bar crosses. */
 .evt.current {
   background: linear-gradient(160deg, rgba(74,144,217,0.24), rgba(74,144,217,0.07));

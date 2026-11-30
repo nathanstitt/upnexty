@@ -321,10 +321,11 @@ func chimeLoop(store *Store, n *chime.Notifier, player *chime.Player) {
 	for {
 		cfg := store.Config()
 		evs, _, _ := store.Snapshot()
-		// Hidden events do not ring: a mute means "not for me".
+		// Hidden events do not ring: a mute means "not for me". Nor do
+		// cancelled ones, which the panel shows struck through.
 		visible := evs[:0:0]
 		for _, e := range evs {
-			if !cfg.IsMuted(e.Key()) {
+			if e.Active() && !cfg.IsMuted(e.Key()) {
 				visible = append(visible, e)
 			}
 		}

@@ -169,8 +169,13 @@ func googleEventsPageFetch(ctx context.Context, src config.CalendarSource, token
 		// side and return instances.
 		"singleEvents": {"true"},
 		// Requires singleEvents=true; the API rejects it otherwise.
-		"orderBy":    {"startTime"},
-		"maxResults": {fmt.Sprint(googleMaxResults)},
+		"orderBy": {"startTime"},
+		// A cancelled occurrence of a series is only returned with this set,
+		// and an accepted one is shown struck through (see googleToEvent).
+		// Verified 2026-11-30: without it the cancelled instance of a weekly
+		// series was simply absent from the response.
+		"showDeleted": {"true"},
+		"maxResults":  {fmt.Sprint(googleMaxResults)},
 	}
 	if pageToken != "" {
 		q.Set("pageToken", pageToken)
@@ -229,22 +234,23 @@ const googleMaxBody = 8 << 20
 // googleToEvent maps one API resource, reporting false for events the panel
 // must not show.
 //
-// Two are dropped here rather than rendered:
+// Two kinds are dropped here rather than rendered:
 //
-//   - status "cancelled". With singleEvents=true a deleted occurrence normally
-//     just does not appear, but it IS returned when the caller asks for deleted
-//     items, and a cancelled instance of a series can surface either way. It
-//     carries no start time of its own, so rendering it would put a card with a
-//     zero time on the row.
+//   - cancelled events the owner had not accepted (see calendar.KeepCancelled).
+//     showDeleted=true returns every cancelled instance and deleted event in
+//     the window; only an accepted one is news. An accepted one is kept with
+//     Cancelled set, and the panel strikes it through. A deleted event with
+//     no start time of its own is dropped below by googleParseTime, which
+//     keeps a zero-time card off the row.
 //   - declined invitations, matching the iCal path exactly (see icalExpand).
 //     Showing a meeting the user declined misstates their day.
 func googleToEvent(it googleEvent, src config.CalendarSource, loc *time.Location) (Event, bool) {
-	if strings.EqualFold(it.Status, "cancelled") {
-		return Event{}, false
-	}
-
 	status := googleOwnerStatus(it)
 	if status == "declined" {
+		return Event{}, false
+	}
+	cancelled := strings.EqualFold(it.Status, "cancelled")
+	if cancelled && !KeepCancelled(status) {
 		return Event{}, false
 	}
 
@@ -276,12 +282,13 @@ func googleToEvent(it googleEvent, src config.CalendarSource, loc *time.Location
 		// start, and for an expanded instance the id is already unique per
 		// occurrence -- so muting one occurrence of a series mutes only that
 		// one, which is the same behaviour the iCal path gets from UID+start.
-		UID:      it.ID,
-		Location: it.Location,
-		Start:    start,
-		End:      end,
-		AllDay:   allDay,
-		Status:   status,
+		UID:       it.ID,
+		Location:  it.Location,
+		Start:     start,
+		End:       end,
+		AllDay:    allDay,
+		Status:    status,
+		Cancelled: cancelled,
 	}, true
 }
 
@@ -295,10 +302,18 @@ func googleToEvent(it googleEvent, src config.CalendarSource, loc *time.Location
 // An event with no attendees -- something the user created for themselves --
 // has no RSVP, and "" is correct there: it is neither accepted nor tentative,
 // and the panel renders it as an ordinary event.
+//
+// The API's no-reply value is "needsAction", where PARTSTAT says
+// "NEEDS-ACTION". Lowercasing alone gave "needsaction", which nothing matched,
+// so an unanswered Google invitation was never ghosted.
 func googleOwnerStatus(it googleEvent) string {
 	for _, a := range it.Attendees {
 		if a.Self {
-			return strings.ToLower(a.ResponseStatus)
+			s := strings.ToLower(a.ResponseStatus)
+			if s == "needsaction" {
+				s = "needs-action"
+			}
+			return s
 		}
 	}
 	return ""

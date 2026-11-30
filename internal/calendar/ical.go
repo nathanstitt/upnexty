@@ -38,7 +38,26 @@ type Event struct {
 	// "needs-action", "tentative", "declined", or "" when not an attendee
 	// (e.g. events you organize / personal calendars). Drives ghosting in the UI.
 	Status string
+	// Cancelled marks an occurrence the organizer cancelled after the owner
+	// accepted it. It is kept so the panel can show it struck through; a
+	// cancelled event the owner had not accepted is dropped at fetch time, as
+	// is a declined one. See KeepCancelled.
+	Cancelled bool
 }
+
+// KeepCancelled reports whether a cancelled occurrence stays on the panel:
+// only when the owner had accepted it. That is the case where the cancellation
+// is news -- the time was committed and is now free. An invitation that was
+// never answered, or a calendar the owner does not attend, was never on their
+// day, so its cancellation is not worth a card.
+func KeepCancelled(status string) bool {
+	return status == "accepted"
+}
+
+// Active reports whether the event still takes place. Everything that reads
+// the calendar as a schedule -- the NOW/NEXT headline, free time, the chime --
+// must use only active events. A cancelled card is shown, not counted.
+func (e Event) Active() bool { return !e.Cancelled }
 
 // Key is a stable identity for one occurrence, used to persist a mute across
 // calendar refetches and reboots.
@@ -404,6 +423,10 @@ func icalExpand(ve *icalVEvent, calName, color string, now, cutoff time.Time, ov
 	if status == "declined" {
 		return nil
 	}
+	cancelled := strings.EqualFold(ve.val("STATUS"), "CANCELLED")
+	if cancelled && !KeepCancelled(status) {
+		return nil
+	}
 	dtstart, ok := ve.get("DTSTART")
 	if !ok {
 		return nil
@@ -436,7 +459,7 @@ func icalExpand(ve *icalVEvent, calName, color string, now, cutoff time.Time, ov
 			Location:    icalUnescape(ve.val("LOCATION")),
 			Description: icalUnescape(ve.val("DESCRIPTION")),
 			Start:       s, End: e, AllDay: allDay,
-			Status: status,
+			Status: status, Cancelled: cancelled,
 		}
 	}
 	inWindow := func(s time.Time) bool {

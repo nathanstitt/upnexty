@@ -34,6 +34,8 @@ const (
 	AgendaHeightPx  = 240
 	AgendaRowPadTop = 10 // #agenda-row padding-top
 	AgendaRowPadBot = 12 // #agenda-row padding-bottom
+	// CardHeightPx is a row entry's height: the band less the row's padding.
+	CardHeightPx = AgendaHeightPx - AgendaRowPadTop - AgendaRowPadBot
 
 	GapChipWidthPx = 86 // width of a free-time chip
 
@@ -270,6 +272,21 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 	anchorIdx := -1
 	anchorSweepPx := 0.0
 
+	// Cancelled events are shown but not counted: they take no part in
+	// clustering, free time, or the NOW anchor, so the row's arithmetic is the
+	// same as if they were absent. Each is slotted in as its own struck-through
+	// card at its place in time -- see emitCancelled.
+	var cancelled []calendar.Event
+	live := make([]calendar.Event, 0, len(events))
+	for _, e := range events {
+		if e.Cancelled {
+			cancelled = append(cancelled, e)
+		} else {
+			live = append(live, e)
+		}
+	}
+	events = live
+
 	// Overlapping events collapse into one stacked slot rather than sitting
 	// side by side, which would read as a sequence when it is a conflict.
 	clusters := clusterOverlapping(events)
@@ -299,6 +316,30 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 	// after it.
 	lastDay := now.Format("2006-01-02")
 
+	// emitCancelled appends the pending cancelled cards, in start order, while
+	// take accepts the next one. A card on a day the row has not reached yet
+	// gets that day's heading first, so a day whose only event was cancelled
+	// is still labelled.
+	emitCancelled := func(take func(calendar.Event) bool) {
+		for len(cancelled) > 0 && take(cancelled[0]) {
+			e := cancelled[0]
+			cancelled = cancelled[1:]
+			if day := e.Start.Format("2006-01-02"); day != lastDay {
+				sep := daySep(x, dayHeading(e.Start, now))
+				row.Cards = append(row.Cards, sep)
+				x += sep.WidthPx + CardGapPx
+				lastDay = day
+			}
+			c := Card{Kind: CardEvent, Event: e, XPx: x, WidthPx: CardWidthPx, State: StateFuture}
+			c.startText = formatClock(e.Start, clock24)
+			if !e.End.After(now) {
+				c.State = StatePast
+			}
+			row.Cards = append(row.Cards, c)
+			x += c.WidthPx + CardGapPx
+		}
+	}
+
 	// A day with nothing left in it gets its own heading. Without one the row
 	// opens on the overnight chip with the NOW bar hard against it, and at
 	// 09:38 that reads as evening: OVERNIGHT next to NOW says the day is
@@ -318,6 +359,18 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 		e := cluster[0]
 		clusterEnd := clusterHullEnd(cluster)
 		isCurrent := !e.Start.After(now) && clusterEnd.After(now)
+
+		// A cancelled card on the current day goes in front of the free-time
+		// chip, so it stays with the day it belongs to when the chip runs
+		// overnight. The exception is one still to come inside a gap that
+		// contains now: in front of the chip it would sit left of the NOW bar
+		// and read as past, so it waits for the chip (below).
+		straddles := !isCurrent && e.Start.Sub(prevEnd) >= GapMinutes*time.Minute &&
+			!now.Before(prevEnd) && now.Before(e.Start)
+		emitCancelled(func(c calendar.Event) bool {
+			return c.Start.Before(e.Start) && c.Start.Format("2006-01-02") == lastDay &&
+				!(straddles && !c.Start.Before(now))
+		})
 
 		// Free-time chip between entries separated by more than GapMinutes.
 		if !isCurrent {
@@ -350,6 +403,16 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 					anchorIdx = len(row.Cards)
 					anchorSweepPx = 0
 
+					// When the span ahead runs overnight, cancelled cards
+					// still to come today go here, right of the bar and before
+					// the overnight chip, so they stay on their own day. A
+					// same-day span keeps them after its chip.
+					if !sameDay(now, e.Start) {
+						emitCancelled(func(c calendar.Event) bool {
+							return c.Start.Before(e.Start) && c.Start.Format("2006-01-02") == lastDay
+						})
+					}
+
 					ahead := Card{Kind: CardGap, XPx: x, WidthPx: GapChipWidthPx}
 					if !sameDay(now, e.Start) {
 						ahead.Overnight = true
@@ -376,6 +439,11 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 				}
 			}
 		}
+
+		// The rest of the cancelled cards before this entry, after the chip:
+		// later on the same day inside a gap that contains now, or on a later
+		// day (emitCancelled adds that day's heading).
+		emitCancelled(func(c calendar.Event) bool { return c.Start.Before(e.Start) })
 
 		// Day separator when this event crosses into a new day. Emitted after
 		// the free time leading up to it: the elapsed half of a straddling gap
@@ -445,6 +513,8 @@ func BuildAgenda(events []calendar.Event, now time.Time, clock24 bool) CardRow {
 		row.Cards = append(row.Cards, c)
 		x += c.WidthPx + CardGapPx
 	}
+	// Cancelled events after the last live one.
+	emitCancelled(func(calendar.Event) bool { return true })
 
 	// The bar may not pass this x: beyond it, it would leave the panel.
 	const barLimit = AgendaViewportPx - NowBarMarginPx
@@ -726,6 +796,9 @@ func (c Card) IsDaySep() bool { return c.Kind == CardDaySep }
 
 // StateClass is the CSS modifier for the card's state, with a leading space so
 // the template can concatenate it directly.
+// HeightPx is the card's height, for drawing across it (the cancelled slash).
+func (c Card) HeightPx() float64 { return CardHeightPx }
+
 func (c Card) StateClass() string {
 	switch c.State {
 	case StatePast:

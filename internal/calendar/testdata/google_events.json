@@ -31,6 +31,28 @@
    "recurringEventId": "series789_R20250101T120000"
   },
   {
+   "id": "series456_20260915T190000Z",
+   "status": "cancelled",
+   "summary": "Accepted Then Cancelled",
+   "start": {"dateTime": "2026-09-15T13:00:00-05:00"},
+   "end":   {"dateTime": "2026-09-15T13:25:00-05:00"},
+   "recurringEventId": "series456_R20250101T190000",
+   "attendees": [
+    {"email": "boss@example.com", "responseStatus": "accepted"},
+    {"email": "me@example.com", "self": true, "responseStatus": "accepted"}
+   ]
+  },
+  {
+   "id": "unanswered321",
+   "status": "cancelled",
+   "summary": "Unanswered Then Cancelled",
+   "start": {"dateTime": "2026-09-15T15:00:00-05:00"},
+   "end":   {"dateTime": "2026-09-15T15:30:00-05:00"},
+   "attendees": [
+    {"email": "me@example.com", "self": true, "responseStatus": "needsAction"}
+   ]
+  },
+  {
    "id": "allday001",
    "status": "confirmed",
    "summary": "Company Holiday",

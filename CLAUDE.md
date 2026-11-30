@@ -48,6 +48,11 @@ would have to be recovered from git history or rewritten to run again.
 The renderer is the **omnidoc** repo; to move it, edit the `replace`
 line in `go.mod`, which points at `../omnidoc`.
 
+**omnidoc must build for 32-bit ARM**, and nothing in omnidoc checks that.
+On 2026-11-30, `scripts/build.sh` failed in `pkg/internal/cfb`: a `min()` of
+an `int` with `0xFFFFFFFA` overflows `int` on `GOARCH=arm`. If the board build
+fails inside omnidoc, look for an untyped constant above 2^31 used as an `int`.
+
 ## Setup
 
 Requires Go, `adb` (Android platform-tools), and `dtc` (`brew install dtc`)
@@ -806,6 +811,17 @@ occurrence targetable), and are dropped in `model.Build` before the timed and
 all-day split — so a mute removes the event from the card row, the ribbon, and
 the NOW/NEXT headline together. Unhide them from the settings page.
 
+**A cancelled event shows with a red slash, but only if you accepted it.**
+Google returns cancelled occurrences only with `showDeleted=true`, which the
+fetch sends. A cancelled event with any other RSVP is dropped at fetch time,
+as is a declined one; iCal applies the same rule to `STATUS:CANCELLED`
+(`calendar.KeepCancelled`). A kept one is a card at its start time and
+nothing else: it is left out of clusters, free-time chips, the NOW anchor,
+the NOW/NEXT headline, the weather window and the chime (`Event.Active`).
+A cancelled all-day event is not shown. Before 2026-11-30 cancelled Google
+events were dropped completely, which made a cancelled 1:1 look like a missing
+event.
+
 Taps and the minute loop both render, serialized by `renderMu`. The dialog
 pointer has its **own** mutex: sharing one deadlocked the process on the first
 tap and froze the panel, which is now covered by a test.
@@ -863,13 +879,22 @@ upstream, so `style.css` is ordinary CSS again — `line-height`, `color-mix()`,
 work. Roughly 200 lines of workaround came back out, including a Go module that
 measured glyph advances from the embedded TTFs to truncate titles.
 
-**One engine gap remains**, in `docs/omnidoc-gaps.md` with a runnable case in
-`docs/engine-probes/`: a shrink-to-fit box in a vertical `writing-mode` is sized
-on the horizontal axis, so an auto-width vertical box comes out as wide as its
-text is long. The fix is to state a `width`; `#now-bar-label` does, and says so.
-The other standing item is `sysfont`, which matches a registry rather than the
-disk — that is why fonts ship via `@font-face` and `view.FontLoader` instead of
-being installed on the board.
+**Engine gaps are listed in `docs/omnidoc-gaps.md`**, some with runnable cases
+in `docs/engine-probes/`. Read it before you debug a layout. The ones that
+catch new work most often:
+
+- **`opacity` has no effect** (gap 22). The `opacity` on `.past` and `.ghost`
+  cards has never shown on the panel. Dim with colour.
+- **An absolute child of a flex box is offset from the content box** (23), not
+  the padding box. Put an overlay outside the flex box. The cancelled slash
+  is a separate `#agenda-row` entry for this reason.
+- **Percentages inside an inline `<svg>` draw nothing** (24). Use pixel
+  `width`/`height` and pixel coordinates.
+- A shrink-to-fit box in a vertical `writing-mode` is sized on the horizontal
+  axis (14b). State a `width`; `#now-bar-label` does, and says so.
+- `sysfont` matches a registry rather than the disk (3). That is why fonts
+  ship via `@font-face` and `view.FontLoader` instead of being installed on
+  the board.
 
 `writing-mode` itself works as of `8f7a2f9`/`4543fa3`, so the NOW label is the
 string `NOW` with `writing-mode: vertical-rl; text-orientation: upright` rather

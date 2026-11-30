@@ -85,6 +85,9 @@ func TestFetchGoogleMapsTheFixture(t *testing.T) {
 	if got := gotQuery.Get("orderBy"); got != "startTime" {
 		t.Errorf("orderBy = %q, want startTime", got)
 	}
+	if got := gotQuery.Get("showDeleted"); got != "true" {
+		t.Errorf("showDeleted = %q, want true -- without it a cancelled occurrence is not returned at all", got)
+	}
 	if gotQuery.Get("timeMin") == "" || gotQuery.Get("timeMax") == "" {
 		t.Errorf("window not sent: timeMin=%q timeMax=%q",
 			gotQuery.Get("timeMin"), gotQuery.Get("timeMax"))
@@ -93,18 +96,31 @@ func TestFetchGoogleMapsTheFixture(t *testing.T) {
 		t.Errorf("asked for account %q, want the source's account", toks.calls[0])
 	}
 
-	// The fixture has 8 items; the cancelled one and the declined one are
-	// dropped, leaving 6.
+	// The fixture has 10 items. Dropped: the cancelled one with no start, the
+	// cancelled one never answered, and the declined one, leaving 7.
 	byTitle := map[string]Event{}
 	for _, e := range evs {
 		byTitle[e.Title] = e
 	}
-	if len(evs) != 6 {
-		t.Fatalf("got %d events, want 6\n%v", len(evs), byTitle)
+	if len(evs) != 7 {
+		t.Fatalf("got %d events, want 7\n%v", len(evs), byTitle)
 	}
 
 	if _, ok := byTitle["Cancelled Occurrence"]; ok {
 		t.Error("a cancelled occurrence was rendered; it has no start time and would show a zero-time card")
+	}
+	if _, ok := byTitle["Unanswered Then Cancelled"]; ok {
+		t.Error("a cancelled event the owner never accepted was kept; only accepted ones are news")
+	}
+	if c, ok := byTitle["Accepted Then Cancelled"]; !ok {
+		t.Error("an accepted occurrence that was cancelled was dropped; it must show struck through")
+	} else if !c.Cancelled || c.Active() {
+		t.Errorf("accepted cancelled occurrence: Cancelled=%v Active=%v, want true/false", c.Cancelled, c.Active())
+	}
+	for _, e := range evs {
+		if e.Title != "Accepted Then Cancelled" && e.Cancelled {
+			t.Errorf("%q marked cancelled; its status is confirmed", e.Title)
+		}
 	}
 	if _, ok := byTitle["Meeting I Declined"]; ok {
 		t.Error("a declined invitation was rendered; the iCal path drops these and the panel must match")
@@ -314,5 +330,14 @@ func TestListGoogleCalendarsSurfacesAPIErrors(t *testing.T) {
 	}
 	if _, err := ListGoogleCalendars(context.Background(), nil, "me@x.com"); err == nil {
 		t.Error("a nil token source must be an error, not a panic or an empty list")
+	}
+}
+
+// Google's no-reply value is "needsAction"; ghosting matches the PARTSTAT
+// spelling "needs-action", so the two must be mapped, not just lowercased.
+func TestGoogleOwnerStatusMapsNeedsAction(t *testing.T) {
+	it := googleEvent{Attendees: []googleAttendee{{Self: true, ResponseStatus: "needsAction"}}}
+	if got := googleOwnerStatus(it); got != "needs-action" {
+		t.Errorf("googleOwnerStatus = %q, want needs-action", got)
 	}
 }
