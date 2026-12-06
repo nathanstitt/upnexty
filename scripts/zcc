@@ -1,0 +1,14 @@
+#!/bin/sh
+# C compiler and linker for armv7-unknown-linux-musleabihf, through zig.
+#
+# rustc passes --target=armv7-unknown-linux-musleabihf, which zig does not
+# accept (it wants its own triple), so drop that flag and give zig's.
+# Used by scripts/build.sh; `ring` (rustls) compiles a little C.
+args=""
+for a in "$@"; do
+	case "$a" in
+	--target=*) ;;
+	*) args="$args $(printf '%s' "$a" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/")" ;;
+	esac
+done
+eval "exec zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 $args"

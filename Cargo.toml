@@ -1,0 +1,76 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+upnext-config = { path = "crates/config" }
+upnext-calendar = { path = "crates/calendar" }
+upnext-chart = { path = "crates/chart" }
+upnext-chime = { path = "crates/chime" }
+upnext-fb = { path = "crates/fb" }
+upnext-googleauth = { path = "crates/googleauth" }
+upnext-model = { path = "crates/model" }
+upnext-portal = { path = "crates/portal" }
+upnext-quote = { path = "crates/quote" }
+upnext-touch = { path = "crates/touch" }
+upnext-view = { path = "crates/view" }
+upnext-weather = { path = "crates/weather" }
+upnext-wifi = { path = "crates/wifi" }
+
+# The omnidoc Rust port is on omnidoc PR #185 (not merged). Until it is, build
+# against the local checkout; after the merge, pin a tag:
+#   omnidoc = { git = "https://github.com/nathanstitt/omnidoc", tag = "v2.0.0" }
+omnidoc = { path = "../omnidoc/crates/omnidoc" }
+omnidoc-resource = { path = "../omnidoc/crates/resource", default-features = false }
+
+anyhow = "1"
+askama = "0.14"
+getrandom = "0.3"
+hmac = "0.12"
+# The board has no tzdata guarantee: bundle the database in the binary.
+jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2.6"
+tempfile = "3"
+thiserror = "2"
+tiny_http = "0.12"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "env-filter", "ansi"] }
+# Same major as omnidoc-resource, so the binary links one HTTP stack.
+ureq = { version = "2.12", default-features = false, features = ["tls", "json", "gzip"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# unwind, not abort: the render loop catches a panic in one frame and
+# draws the next one.
+panic = "unwind"
+
+# Pixel loops and the rasterizer are slow without optimization, and the
+# view tests rasterize whole frames.
+[profile.dev.package."*"]
+opt-level = 2
+[profile.test.package."*"]
+opt-level = 2

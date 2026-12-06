@@ -1,6 +1,6 @@
 # upnexty
 
-A wall-mounted calendar and weather panel. Go, cross-compiled on a Mac and run
+A wall-mounted calendar and weather panel. Rust, cross-compiled on a Mac and run
 on a Luckfox Lyra Zero W driving a Waveshare 8.8" DSI display.
 
 ![1920×480 landscape panel: clock and weather on the left, a scrolling row of
@@ -34,48 +34,50 @@ browser, and no compositor on the device.
 ## Repository layout
 
 ```
-cmd/dashboard/       the service: fetch, render, blit, portal, touch, chime
-internal/calendar/   iCal parsing and the Google Calendar API backend
-internal/googleauth/ per-account OAuth token storage and refresh
-internal/config/     config.json schema and storage
-internal/model/      view model: agenda layout, now-block, hit testing
-internal/view/       HTML template, CSS, fonts
-internal/chart/      weather charts as SVG
-internal/portal/     the settings web UI
-internal/fb/         framebuffer format and blitting
-internal/touch/      Goodix touch input, rotated to panel space
-internal/chime/      meeting chime synthesis and playback
-internal/quote/      end-of-day quote
-internal/weather/    Open-Meteo client
-internal/wifi/       association, AP mode, status
+crates/dashboard/    the service: fetch, render, blit, portal, touch, chime
+crates/calendar/     iCal parsing and the Google Calendar API backend
+crates/googleauth/   per-account OAuth token storage and refresh
+crates/config/       config.json schema and storage
+crates/model/        view model: agenda layout, now-block, hit testing
+crates/view/         HTML template, CSS, fonts
+crates/chart/        weather charts as SVG
+crates/portal/       the settings web UI
+crates/fb/           framebuffer format and blitting; the fb2png tool
+crates/touch/        Goodix touch input, rotated to panel space
+crates/chime/        meeting chime synthesis and playback
+crates/quote/        end-of-day quote
+crates/weather/      Open-Meteo client
+crates/wifi/         association, AP mode, status
 board/               files installed onto the device (init scripts, helpers)
 scripts/             host-side build, deploy, flash, and board helpers
-tools/fb2png/        convert a /dev/fb0 capture to PNG
 docker/usb-audio/    kernel build image for the USB audio modules
 docs/                lockup investigation, TODO, engine gaps, plans
 ```
 
 ## Building
 
-Requires Go 1.26 and, for deploying, `adb`.
+Requires Rust (rustup) with the `armv7-unknown-linux-musleabihf` target, `zig`
+(`brew install zig`) and, for deploying, `adb` or SSH.
 
 ```bash
-scripts/build.sh dashboard    # cross-compile to build/
+cargo test --workspace        # on the Mac
+scripts/build.sh              # build/dashboard and build/fb2png for the board
 scripts/deploy.sh             # adb push to the board, install init scripts
 ```
 
-`scripts/build.sh` targets `GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0` and
-verifies the result really is 32-bit ARM. The static binary has no libc
-dependency, so it does not care what the board's Buildroot ships.
+`scripts/build.sh` makes a static musl binary for 32-bit ARM (zig is the C
+compiler and linker) and verifies the result. It has no libc dependency, so it
+does not care what the board's Buildroot ships.
 
-**This repo does not build standalone.** `go.mod` has
+**This repo does not build standalone.** The root `Cargo.toml` takes the
+renderer by path:
 
 ```
-replace github.com/nathanstitt/omnidoc => ../omnidoc
+omnidoc = { path = "../omnidoc/crates/omnidoc" }
 ```
 
 The renderer is a separate project and must be checked out as a sibling
-directory. To use a different location, change that `replace` line.
+directory. Pin a git tag there when the omnidoc Rust port is merged.
 
 `scripts/deploy.sh` with no arguments also installs `board/etc/init.d/`, which
 includes `S99wlan0`. To change only the dashboard, name the file:

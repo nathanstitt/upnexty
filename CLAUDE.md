@@ -1,7 +1,7 @@
 # Luckfox Lyra Zero W
 
 Host-side tooling for a Luckfox Lyra Zero W (Rockchip RK3506B) driving a
-Waveshare 8.8" DSI touch panel. Build Go on the Mac, run it on the board.
+Waveshare 8.8" DSI touch panel. Build Rust on the Mac, run it on the board.
 
 ## Hardware
 
@@ -26,10 +26,21 @@ pins is only needed to debug U-Boot before Linux starts.
 ## Layout
 
 ```
+crates/      the Rust dashboard: one crate for each former Go package
+             (config, calendar, weather, quote, googleauth, model, chart,
+             view, fb, touch, chime, wifi, portal) and the `dashboard` binary
 scripts/     host-side helpers (see below)
 build/       cross-compiled binaries (gitignored)
 tools/       vendored upgrade_tool (gitignored — see Setup)
 ```
+
+**The dashboard is Rust** (since 2026-12-05). The renderer is the Rust
+omnidoc, which is on omnidoc PR #185 and not merged: the workspace
+`Cargo.toml` takes it by path from `../omnidoc`. Pin a git tag after the
+merge. The Go code was deleted from the repo on 2026-12-05 (it is in git
+history before that). The Go paths named in the sections below
+(`internal/…`, `cmd/dashboard/…`) have a crate of the same name under
+`crates/`.
 
 Firmware images are **not** in the repo (~130MB, vendor-supplied). Default
 location `~/Downloads/Luckfox_Lyra_Flash_250717/`; override with
@@ -45,17 +56,17 @@ The sections below that invoke `/root/html2fb` and `/root/fbtouch` describe how
 the panel and touch rotation work and are kept for that; the commands themselves
 would have to be recovered from git history or rewritten to run again.
 
-The renderer is the **omnidoc** repo; to move it, edit the `replace`
-line in `go.mod`, which points at `../omnidoc`.
+The renderer is the **omnidoc** repo; to move it, edit the `omnidoc` lines
+in the root `Cargo.toml`.
 
-**omnidoc must build for 32-bit ARM**, and nothing in omnidoc checks that.
-On 2026-11-30, `scripts/build.sh` failed in `pkg/internal/cfb`: a `min()` of
-an `int` with `0xFFFFFFFA` overflows `int` on `GOARCH=arm`. If the board build
-fails inside omnidoc, look for an untyped constant above 2^31 used as an `int`.
+**omnidoc must build for 32-bit ARM.** omnidoc CI runs a `cargo check` for
+`armv7-unknown-linux-gnueabihf`; `scripts/build.sh` builds for musl. On
+2026-11-30 the Go omnidoc failed on `GOARCH=arm` with a constant above 2^31
+used as an `int`; in Rust the same mistake is a `usize` overflow.
 
 ## Setup
 
-Requires Go, `adb` (Android platform-tools), and `dtc` (`brew install dtc`)
+Requires Rust (see Daily loop), `adb` (Android platform-tools), and `dtc` (`brew install dtc`)
 for inspecting device trees.
 
 `upgrade_tool` is not in the repo. Download `upgrade_tool_v2.44_for_mac.zip`
@@ -156,30 +167,34 @@ board is on WiFi, SSH is unaffected by USB permissions and is the better path.
 ## Daily loop
 
 ```bash
-scripts/build.sh      # cross-compile to build/
-scripts/deploy.sh     # adb push to /root, chmod +x
-adb shell /root/html2fb -rotate 270 /root/page.html
+cargo test --workspace   # on the Mac
+scripts/build.sh         # build/dashboard and build/fb2png for the board
+scripts/deploy.sh build/dashboard
 ```
 
-Nothing else is needed for Go work — no Docker, no SDK, no network on the board.
+Setup, once: `rustup target add armv7-unknown-linux-musleabihf` and
+`brew install zig`. No Docker, no SDK, no network on the board.
 
-Cross-compile settings (in `scripts/common.sh`): `GOOS=linux GOARCH=arm GOARM=7
-CGO_ENABLED=0 GOEXPERIMENT=nogreenteagc`, stripped with `-ldflags="-s -w"`.
-`nogreenteagc` is required (see Dashboard). **`CGO_ENABLED=0` matters** —
-a static binary has no libc dependency, so it doesn't care what Buildroot ships.
+The board binary is a **static musl** executable for
+`armv7-unknown-linux-musleabihf`, so it does not depend on what libc Buildroot
+ships. `scripts/zcc` runs `zig cc` as the C compiler and linker (`ring`, under
+rustls, compiles some C); it removes the `--target` flag that rustc adds,
+which zig does not accept. The release profile (root `Cargo.toml`) is
+`opt-level = "s"`, LTO, stripped, `panic = "unwind"` (a panic in one frame is
+caught). The binary was 11 MB on 2026-12-05. `LUCKFOX_UNSTRIPPED=1` keeps
+symbols and line tables.
 
-Build a package from elsewhere:
-
-```bash
-scripts/build.sh -C ~/code/otherproject ./cmd/thing
-```
+The `--chime`, `--once`, `--html-out`, `--frame-log` and `--config` flags
+are the same as in Go, and both `-flag` and `--flag` are accepted, so the init
+script is unchanged. `--bands` was removed (omnidoc in Rust has no region
+render).
 
 ## Scripts
 
 | Script | What it does |
 |---|---|
 | `board-info.sh` | Board state: kernel, RAM, display mode, backlight, inputs. Read-only, works in Maskrom/Loader too. |
-| `build.sh` | Cross-compile Go for armv7 into `build/`. Verifies the ELF is really 32-bit ARM. |
+| `build.sh` | Cross-compile the Rust dashboard and `fb2png` for armv7 into `build/`. Verifies the ELF is really static 32-bit ARM. |
 | `deploy.sh` | `adb push` + `chmod +x` to `/root`. |
 | `flash.sh` | Write full firmware to SPI NAND. **Erases the board.** |
 | `set-dsi-panel.sh` | Set DSI panel timings in the boot partition. **Runs on the board.** |
@@ -281,7 +296,8 @@ verified on this hardware; the `7_0` entry is transcribed but untested.
 ## Display and touch
 
 `/dev/fb0` is **480×1920, XR24** (`XRGB8888` little-endian → bytes `B,G,R,X`).
-Stride is 3200 = width×4, no row padding.
+Stride is 1920 = width×4, no row padding. (An earlier note said 3200, which is
+not width×4; the dashboard writes 1920-byte rows and the panel is correct.)
 
 The panel is physically portrait. For a landscape UI, rotate:
 
@@ -444,12 +460,12 @@ wrong is how the board gets stranded.
 The `dashboard` service renders the UpNext display: it fetches iCal calendars
 and Open-Meteo weather, generates HTML+SVG, rasterizes with omnidoc, and
 writes `/dev/fb0`. It also serves the configuration portal on `:80`
-as a goroutine in the same process — a settings save swaps the config pointer
+on threads in the same process — a settings save swaps the config pointer
 under the `Store` mutex and the next tick picks it up, so there is no IPC, no
 second binary, and nothing to restart.
 
 ```bash
-scripts/build.sh dashboard
+scripts/build.sh
 scripts/deploy.sh                                 # binaries + board/etc/init.d/
 adb push config.sample.json /root/config.json     # then edit in the iCal URLs
 adb shell /root/dashboard --once                  # single frame
@@ -492,22 +508,28 @@ render late, and a render that a fetch started near `:55` made the loop skip
 the next boundary. A frame from a tap, a save or a fetch is drawn for the
 present moment and written immediately.
 
-**Parallel rasterization is off, and is not proven safe.** `fb.Bands`
-(`-bands`, `DASHBOARD_BANDS`) paints the page as vertical strips on separate
-cores. With 3 strips on 2026-11-12 the raster went from 3.9s to 2.3s and
-`VmHWM` from 55MB to 101MB. The first frame crashed in the Go allocator, but
-that binary had the Green Tea collector (next paragraph), and a one-band
-frame crashed the same way later, so the crash says nothing about the bands.
-They have not been run on a build without Green Tea. The default is 1.
+**A Rust frame takes ~1.8–2.1 s on the board** (`upnext` board, 2026-12-05,
+`--once --frame-log`: layout ~0.5 s, raster ~1.3–1.5 s, pack ~55 ms, write
+~10 ms). The service had `VmHWM` 36 MB after its first frames. Go's band
+rendering (`-bands`) is gone; for more than one core, measure the threads of
+`vello_cpu` first.
 
-**A board build must not use the Green Tea collector.** `scripts/common.sh`
-exports `GOEXPERIMENT=nogreenteagc` and `scripts/build.sh` refuses a binary
-without it. Before 2026-11-12 the script used the host Go as it was, and a Go
-1.27.1 build died twice in 40 minutes on `upnext-h` with `fatal error: index
-out of range` in `mheap.allocMSpanLocked` and `fatal error: sweep increased
-allocation count`. This is the fault that `docs/lockups.md` section 16 found
-in September. Check a binary with `go version <file>`: it must say
-`X:nogreenteagc`.
+**Time zones come from the binary, not the board.** The Buildroot image has
+`zoneinfo/America -> posix/America`; jiff skips `posix` and does not follow
+the symlink, so the system database did not find `America/Chicago` and the
+panel showed UTC. `upnext_config::time_zone` uses jiff's bundled database.
+Use it, not `TimeZone::get`.
+
+**Rollback to Go.** Board `upnext` keeps the last Go binary at
+`/root/dashboard.go`. To run it, put `DAEMON=/root/dashboard.go` in
+`/etc/default/dashboard` (`S99zdashboard` reads it before it chooses the
+binary) and restart. A new Go build needs a commit before 2026-12-05 and a Go
+omnidoc checkout.
+
+**A Go binary must not use the Green Tea collector** (for a rollback
+build). A Go 1.27.1 build with it died twice in 40 minutes on `upnext-h` with
+heap faults in `mheap` (`docs/lockups.md` section 16). Build Go with
+`GOEXPERIMENT=nogreenteagc`; `go version <file>` must say `X:nogreenteagc`.
 
 **`S99zdashboard restart` was followed by a hang three times on 2026-11-12.**
 Six restarts in 45 minutes on `upnext-h`; three were followed within seconds
@@ -868,7 +890,7 @@ Verify what the panel actually shows:
 
 ```bash
 adb shell cat /dev/fb0 > /tmp/fb.raw
-go run ./tools/fb2png /tmp/fb.raw /tmp/panel.png 480 1920 unrotate
+cargo run --release -p upnext-fb --bin fb2png -- /tmp/fb.raw /tmp/panel.png 480 1920 unrotate
 ```
 
 **The design renders in full as of omnidoc `15ea0c4`** (verified
@@ -935,7 +957,7 @@ and the host-side raster, because nothing clips at the document level.
 
 - **`/tmp`, `/var/log`, `/run` are tmpfs** — they vanish on reboot. `/root` is
   persistent (UBI on NAND).
-- **Rootfs has ~90MB free.** A Go binary is 2–15MB; put large data on a microSD
+- **Rootfs has ~90MB free.** The dashboard is 11MB; put large data on a microSD
   card rather than NAND.
 - **`upgrade_tool RSM`** (read secure mode) is not implemented on this loader —
   it reports "did not support this operation" regardless of mode.

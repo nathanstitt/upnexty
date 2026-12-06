@@ -1,44 +1,16 @@
 #!/bin/bash
 # Shared settings and helpers for the host-side scripts. Source, don't run.
-# shellcheck disable=SC2034  # GO_LDFLAGS, IMAGE_DIR etc. are read by the sourcing scripts
+# shellcheck disable=SC2034  # RUST_TARGET, IMAGE_DIR etc. are read by the sourcing scripts
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# The board is 32-bit ARM (Cortex-A7). CGO stays off so binaries are static and
-# don't care that the rootfs is Buildroot with its own libc.
-export GOOS=linux
-export GOARCH=arm
-export GOARM=7
-export CGO_ENABLED=0
-# No Green Tea collector. It is the default from Go 1.26 and it corrupts the
-# Go heap on this board: the dashboard dies with runtime faults such as
-# "sweep increased allocation count" or "index out of range" in mheap
-# (docs/lockups.md section 16; seen again 2026-11-12 on a Go 1.27.1 build made
-# without this line). If a future Go removes the opt-out, the build fails
-# here, which is the wanted result: use an older toolchain, do not delete this.
-export GOEXPERIMENT=nogreenteagc
-# Strip debug info by default: it is ~6MB of a ~24MB binary and the rootfs has
-# ~45MB free (not the ~90MB this comment used to claim).
-#
-# Stripping costs nothing at runtime -- .text is byte-identical and the debug
-# sections load at addr=0, so they are never mapped. Measured on the board,
-# interleaved: 6.48/6.61/6.53s stripped vs 6.52/6.48/6.37s unstripped, which is
-# one distribution. It is purely a disk-space tradeoff.
-#
-# What it does cost is the ability to read a crash. -s -w drops .symtab and
-# DWARF, and without them the runtime unwinder gives up mid-stack: the
-# 2026-09-01 fault printed "traceback stuck" and named no application frame.
-# (.gopclntab survives -w, so ordinary panics still symbolize; it is the hard
-# faults that do not.)
-#
-# LUCKFOX_UNSTRIPPED=1 keeps them, for when something needs to be diagnosed.
-if [ -n "${LUCKFOX_UNSTRIPPED:-}" ]; then
-	GO_LDFLAGS=''
-else
-	GO_LDFLAGS='-s -w'
-fi
+# The board is 32-bit ARM (Cortex-A7). The dashboard is a static musl binary,
+# so it does not depend on the libc of the Buildroot rootfs. The release
+# profile strips symbols: the rootfs has ~45MB free. LUCKFOX_UNSTRIPPED=1
+# keeps symbols and line tables, to read a crash (see build.sh).
+RUST_TARGET=armv7-unknown-linux-musleabihf
 
 # upgrade_tool ships as a universal binary. The x86_64 slice under Rosetta is
 # the one Rockchip tests, so prefer it -- but only when Rosetta is actually
