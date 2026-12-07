@@ -514,6 +514,15 @@ present moment and written immediately.
 rendering (`-bands`) is gone; for more than one core, measure the threads of
 `vello_cpu` first.
 
+**The board build uses mimalloc, not musl's allocator.** With musl's
+allocator, RSS grew ~375 KB a frame (~22 MB an hour) until the OOM killer
+ended the dashboard after ~17 h, on 2026-12-06 and again on 12-07. The second
+kill also left `wlan0` with an address but no traffic (ARP incomplete on the
+router) until a power cycle. The raster frees what it allocates (macOS
+`leaks`: 0 bytes), but musl did not reuse the memory; the same render loop
+with mimalloc stays flat at ~30 MB. Check `rss=` in `/root/health.log` after
+a day of running: it must stay flat.
+
 **Time zones come from the binary, not the board.** The Buildroot image has
 `zoneinfo/America -> posix/America`; jiff skips `posix` and does not follow
 the symlink, so the system database did not find `America/Chicago` and the

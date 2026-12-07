@@ -7,6 +7,7 @@
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
+use std::num::NonZeroU32;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -233,8 +234,8 @@ pub fn render_html(
     let doc = doc?;
 
     let raster_opts = RasterOptions {
-        max_width_px: page.width,
-        max_height_px: page.height,
+        max_width_px: NonZeroU32::new(page.width),
+        max_height_px: NonZeroU32::new(page.height),
         background: Some(Rgba8::new(255, 255, 255, 255)),
         ..RasterOptions::default()
     };

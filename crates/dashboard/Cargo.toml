@@ -29,6 +29,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 ureq.workspace = true
 
+# musl's allocator does not reuse the memory that a raster frees: on the board
+# RSS grew ~375 KB a frame until the OOM killer ended the process (see
+# main.rs). Only the musl build needs it.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

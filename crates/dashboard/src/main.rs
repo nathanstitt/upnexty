@@ -6,6 +6,16 @@
 //! configuration portal on :80 (threads in this process), a fetch that
 //! brings new data, and taps on the panel.
 
+/// musl's allocator does not reuse the memory that a raster frees. On the
+/// board RSS grew ~375 KB a frame, about 22 MB an hour, until the OOM killer
+/// ended the process after ~17 h (2026-12-06 and 12-07); the second kill also
+/// took the board's WiFi down. The same render loop with mimalloc stays flat
+/// at ~30 MB. macOS `leaks` finds no leaked bytes, so the code frees what it
+/// allocates; this is the allocator, not a leak.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod fetch;
 mod google;
 mod portal_glue;
