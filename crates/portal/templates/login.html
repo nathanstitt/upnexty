@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+  <h1>UpNext</h1>
+
+  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+
+  <form method="post" action="/login">
+    <input type="hidden" name="next" value="{{ next }}">
+    <div class="row">
+      <label for="device_password">Device password</label><span class="rule"></span>
+      <div class="field">
+        {#- No placeholder with the default password: this page is served to
+            anyone on the network, and the panel is where the default is shown. #}
+        <input id="device_password" name="device_password" type="password"
+               autocapitalize="off" autocorrect="off" autofocus>
+      </div>
+    </div>
+    <button type="submit">Continue</button>
+  </form>
+
+  {% if !password_set %}
+  <p class="hint">The password is shown on the panel.</p>
+  {% endif %}
+{% endblock %}

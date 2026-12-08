@@ -1,36 +1,16 @@
 #!/bin/bash
 # Shared settings and helpers for the host-side scripts. Source, don't run.
+# shellcheck disable=SC2034  # RUST_TARGET, IMAGE_DIR etc. are read by the sourcing scripts
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# The board is 32-bit ARM (Cortex-A7). CGO stays off so binaries are static and
-# don't care that the rootfs is Buildroot with its own libc.
-export GOOS=linux
-export GOARCH=arm
-export GOARM=7
-export CGO_ENABLED=0
-# Strip debug info by default: it is ~6MB of a ~24MB binary and the rootfs has
-# ~45MB free (not the ~90MB this comment used to claim).
-#
-# Stripping costs nothing at runtime -- .text is byte-identical and the debug
-# sections load at addr=0, so they are never mapped. Measured on the board,
-# interleaved: 6.48/6.61/6.53s stripped vs 6.52/6.48/6.37s unstripped, which is
-# one distribution. It is purely a disk-space tradeoff.
-#
-# What it does cost is the ability to read a crash. -s -w drops .symtab and
-# DWARF, and without them the runtime unwinder gives up mid-stack: the
-# 2026-09-01 fault printed "traceback stuck" and named no application frame.
-# (.gopclntab survives -w, so ordinary panics still symbolize; it is the hard
-# faults that do not.)
-#
-# LUCKFOX_UNSTRIPPED=1 keeps them, for when something needs to be diagnosed.
-if [ -n "${LUCKFOX_UNSTRIPPED:-}" ]; then
-	GO_LDFLAGS=''
-else
-	GO_LDFLAGS='-s -w'
-fi
+# The board is 32-bit ARM (Cortex-A7). The dashboard is a static musl binary,
+# so it does not depend on the libc of the Buildroot rootfs. The release
+# profile strips symbols: the rootfs has ~45MB free. LUCKFOX_UNSTRIPPED=1
+# keeps symbols and line tables, to read a crash (see build.sh).
+RUST_TARGET=armv7-unknown-linux-musleabihf
 
 # upgrade_tool ships as a universal binary. The x86_64 slice under Rosetta is
 # the one Rockchip tests, so prefer it -- but only when Rosetta is actually
@@ -38,15 +18,18 @@ fi
 # with "Bad CPU type in executable", which made every script that touches the
 # board fatal on 2026-09-16.
 #
-# The arm64 slice was documented here as segfaulting in pthread_mutex_init.
-# That is no longer true on macOS 27: it runs `LD` correctly and exits 0. So
-# fall back to it rather than failing, and let whoever hits a real arm64 bug
-# install Rosetta (`softwareupdate --install-rosetta`).
+# The arm64 slice still segfaults in pthread_mutex_init on macOS 27 for `UF`
+# (crash report 2026-11-12). It only appeared fixed because `LD` was the one
+# command tried, and even `LD` came back empty on two of four calls that day.
+# So without Rosetta the read-only queries still use it, but board_usb_mode
+# asks rkdeveloptool and flash.sh writes with rkdeveloptool instead.
 UPGRADE_TOOL="$REPO_ROOT/tools/upgrade_tool_v2.44_for_mac/upgrade_tool"
 if arch -x86_64 /usr/bin/true 2>/dev/null; then
 	UPGRADE_TOOL_ARCH=(arch -x86_64)
+	HAVE_ROSETTA=1
 else
 	UPGRADE_TOOL_ARCH=()
+	HAVE_ROSETTA=0
 fi
 
 # Firmware images live outside the repo -- they're ~130MB and vendor-supplied.
@@ -98,6 +81,11 @@ query_upgrade_tool() { run_upgrade_tool "$@"; }
 # read Maskrom-after-DB as "the loader never came up"; TD or RCI is the check.
 # UF handles the DB step itself, so flash.sh accepts either label.
 board_usb_mode() {
+	# rkdeveloptool prints the mode as the last field: "...LocationID=1	Loader".
+	if [ "$HAVE_ROSETTA" = 0 ] && command -v rkdeveloptool >/dev/null 2>&1; then
+		rkdeveloptool ld 2>/dev/null | awk '/^DevNo=/ { print $NF; exit }'
+		return
+	fi
 	query_upgrade_tool LD 2>/dev/null | sed -n 's/.*Mode=\([A-Za-z]*\).*/\1/p' | head -1
 }
 

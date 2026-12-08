@@ -27,21 +27,28 @@ PIDFILE=/var/run/dashboard.pid         # the dashboard process itself
 SUPPIDFILE=/var/run/dashboard-sup.pid  # the supervisor loop
 STOPFLAG=/var/run/dashboard.stop       # set by stop(): an exit is not a crash
 
+# /etc/default/dashboard can set DAEMON (another binary, such as
+# /root/dashboard.go for a rollback), KEEP_FBCON and exported variables
+# (DASHBOARD_FRAME_LOG, RUST_LOG).
+# shellcheck source=/dev/null  # on the board only
+[ -f /etc/default/dashboard ] && . /etc/default/dashboard
+
 [ -x "$DAEMON" ] || exit 0
 
-# Go writes a fatal stack to stderr, which the log captures. That is the only
-# crash evidence available here: this kernel has coredump support compiled
-# out. Setting ulimit -c and core_pattern looks like it works -- both take,
-# and /proc/PID/limits reports "unlimited" -- but nothing is ever written.
-# Verified by SEGV-ing a shell with the limit raised and the pattern set to an
-# absolute path, which produced no file either.
+# A Rust panic prints its message to stderr; with this it prints the stack
+# too. The panic in one frame is caught and the loop goes on, so a stack in
+# the log is evidence and not a crash.
+RUST_BACKTRACE=1
+export RUST_BACKTRACE
+
+# The stack on stderr is the only crash evidence available here: this kernel
+# has coredump support compiled out. Setting ulimit -c and core_pattern looks
+# like it works -- both take, and /proc/PID/limits reports "unlimited" -- but
+# nothing is ever written. Verified by SEGV-ing a shell with the limit raised
+# and the pattern set to an absolute path, which produced no file either.
+# For a readable Rust stack, build with LUCKFOX_UNSTRIPPED=1.
 #
-# So the stack has to be sufficient, which means GOTRACEBACK and an unstripped
-# binary when hunting something the unwinder cannot walk.
-#
-# GOTRACEBACK=crash would re-raise for a core on a kernel that supported them;
-# it is deliberately not set, because without coredump support it only adds
-# runtime frames to a stack that is already long.
+# GOTRACEBACK is for the Go binary that is kept for a rollback.
 GOTRACEBACK=all
 export GOTRACEBACK
 
@@ -50,11 +57,13 @@ export GOTRACEBACK
 save_crash_log() {
 	mkdir -p "$CRASHDIR"
 	cp "$LOGFILE" "$CRASHDIR/dashboard-$1.log" 2>/dev/null
-	n=$(ls "$CRASHDIR" 2>/dev/null | wc -l)
-	while [ "$n" -gt "$KEEP_CRASHES" ]; do
-		oldest=$(ls "$CRASHDIR" | head -1)
-		[ -n "$oldest" ] || break
-		rm -f "$CRASHDIR/$oldest"
+	# The names hold the time, so the glob lists the oldest first.
+	set -- "$CRASHDIR"/dashboard-*.log
+	[ -e "$1" ] || return 0
+	n=$#
+	for f in "$@"; do
+		[ "$n" -gt "$KEEP_CRASHES" ] || break
+		rm -f "$f"
 		n=$((n - 1))
 	done
 }
@@ -136,8 +145,8 @@ start() {
 	#
 	# The caret is only a nuisance while the board is healthy. Once it dies
 	# the dashboard stops rendering, so there is nothing left to overwrite an
-	# oops. Set it in /etc/default/dashboard to survive a reboot.
-	[ -f /etc/default/dashboard ] && . /etc/default/dashboard
+	# oops. Set it in /etc/default/dashboard (read at the top) to survive a
+	# reboot.
 	if [ "${KEEP_FBCON:-0}" = "1" ]; then
 		echo "  (KEEP_FBCON=1: leaving kernel console on the panel)"
 	else

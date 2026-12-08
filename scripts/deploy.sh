@@ -13,7 +13,12 @@ require_adb
 files=("$@")
 if [ ${#files[@]} -eq 0 ]; then
 	shopt -s nullglob
-	files=("$REPO_ROOT"/build/* "$REPO_ROOT"/scripts/set-dsi-panel.sh "$REPO_ROOT"/scripts/set-watchdog.sh)
+	# Regular files only: build/modules holds kernel modules that
+	# setup-usb-audio.sh installs, and would otherwise abort the deploy.
+	for f in "$REPO_ROOT"/build/*; do
+		[ -f "$f" ] && files+=("$f")
+	done
+	files+=("$REPO_ROOT"/scripts/set-dsi-panel.sh "$REPO_ROOT"/scripts/set-watchdog.sh)
 	shopt -u nullglob
 	[ ${#files[@]} -gt 0 ] || die "nothing to deploy -- run scripts/build.sh first"
 fi

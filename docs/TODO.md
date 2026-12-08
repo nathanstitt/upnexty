@@ -175,10 +175,12 @@ from the plan, so not an implementation defect — a product call.
       branch before `loadGoogleLinker`, so a one-shot render always reports
       `no google token source configured`. It is not a diagnostic for the
       Google path until the linker moves above that branch.
-- [ ] **The weather axis is labelled in UTC.** `model.Build` passes `now`
-      rather than `local` to `ComputeWindow`, so `HourTicks` formats UTC hours:
-      the panel showed `3 PM` under the NOW bar at 09:59 CDT. One-word fix,
-      held back so the soak binaries stay unchanged.
+- [x] **The weather axis is labelled in UTC.** The panel showed `3 PM` under
+      the NOW bar at 09:59 CDT. The cause was not `ComputeWindow`, as this entry
+      said: `view.Render` builds the chart window from `vm.Now`, which was the
+      raw UTC time. `model.Build` now stores the panel-zone time in `vm.Now`,
+      and `HourTicks` takes whole hours in that zone
+      (`TestHourTicksUseTheWindowsZone`, `TestBuildNowIsInThePanelZone`).
 
 ## Known gaps
 
@@ -296,7 +298,12 @@ authority.
 
 Guardrails added, since most of these failed invisibly:
 `TestNowBarLandsOnTheCurrentCard` walks the template's flex packing so the
-model's arithmetic and the rendered layout cannot drift apart again;
+model's arithmetic and the rendered layout cannot drift apart again (it could
+not do that: it rebuilt the row from the model's own constants, and on
+2026-11-12 the bar was 294px from the moment it stood for, because a day
+heading's width came from its text. The row is no longer a flex row -- every
+entry is placed from the model's `XPx`/`WidthPx` -- and
+`TestNowBarCrossesThePaintedCardAtTheElapsedPoint` reads the raster);
 `TestStylesheetMatchesModelGeometry` pins the shared constants (both were
 verified to fail on a deliberate regression, not just to pass);
 `TestIconStrokesAreNotInheritedFromRoot` catches the SVG gap that no screen
@@ -339,6 +346,40 @@ of the same kind: the box paints and its content does not.
       cache the last full frame and blit the sheet over it; or cut what the
       page costs to rasterize. Worth measuring which part of the render
       dominates before choosing.
+
+      Measured again 2026-11-12 on `upnext-h`: a frame is ~4.7s (layout 0.57s,
+      raster 3.9s, pack 0.22s), not ~10s. The clock and chime lag are fixed
+      separately (the minute's frame is drawn ahead and held; the chime has
+      its own timer), so what is left here is tap latency only.
+
+- [ ] **Parallel band rasterization is untested on a good build.**
+      `fb.Bands=3` cut the raster from 3.9s to 2.3s on `upnext-h`. The run
+      crashed in the Go allocator, but the binary had the Green Tea collector,
+      which also crashed with one band, so nothing is known about the bands
+      themselves. To try again: a `nogreenteagc` build, `DASHBOARD_BANDS=3`,
+      and a soak. `VmHWM` went from 55MB to 101MB. The default is 1 band.
+
+- [x] **The build script shipped the Green Tea collector.** Fixed 2026-11-12:
+      `scripts/common.sh` sets `GOEXPERIMENT=nogreenteagc` and `build.sh`
+      checks the result. Two runtime crashes in 40 minutes on `upnext-h`
+      before that (`/root/crashes/` there).
+
+- [ ] **Three hangs after `S99zdashboard restart`, 2026-11-12.** Of six
+      restarts in 45 minutes on `upnext-h`, three were followed by a hang and
+      a watchdog reset. One left a kernel oops in ramoops (`Bad mode in
+      interrupt handler detected`, `swapper/0`, `__irq_invalid`) 17s after the
+      console rebind. All with a Green Tea binary. Not investigated; see the
+      note in CLAUDE.md (Dashboard).
+
+- [ ] **omnidoc: a stroke that crosses a region edge is not pixel-identical.**
+      `raster/stroke.go` clips the stroke's coverage mask to the region
+      surface (`bb.Intersect(d.img.Bounds())`), where the fill path uses the
+      page (`d.page`) for exactly this reason. Result: 43 subpixels differ by
+      up to 4/255 at x 480–503, y 431–460 when a region edge is at x=480.
+      `TestBandedRasterMatchesTheWholePage` in `internal/view` fails on it
+      for 4 bands. Fixed in omnidoc PR #181 (branch `fix/region-stroke-seam`):
+      the test passes against that branch. It stays red here until
+      `../omnidoc` contains the fix.
 
 - [x] **A real finger has touched the panel.** Confirmed working on hardware
       2026-08-31: tapping a card opens the sheet with the right event. Two

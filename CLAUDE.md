@@ -1,7 +1,7 @@
 # Luckfox Lyra Zero W
 
 Host-side tooling for a Luckfox Lyra Zero W (Rockchip RK3506B) driving a
-Waveshare 8.8" DSI touch panel. Build Go on the Mac, run it on the board.
+Waveshare 8.8" DSI touch panel. Build Rust on the Mac, run it on the board.
 
 ## Hardware
 
@@ -26,10 +26,21 @@ pins is only needed to debug U-Boot before Linux starts.
 ## Layout
 
 ```
+crates/      the Rust dashboard: one crate for each former Go package
+             (config, calendar, weather, quote, googleauth, model, chart,
+             view, fb, touch, chime, wifi, portal) and the `dashboard` binary
 scripts/     host-side helpers (see below)
 build/       cross-compiled binaries (gitignored)
 tools/       vendored upgrade_tool (gitignored — see Setup)
 ```
+
+**The dashboard is Rust** (since 2026-12-05). The renderer is the Rust
+omnidoc, which is on omnidoc PR #185 and not merged: the workspace
+`Cargo.toml` takes it by path from `../omnidoc`. Pin a git tag after the
+merge. The Go code was deleted from the repo on 2026-12-05 (it is in git
+history before that). The Go paths named in the sections below
+(`internal/…`, `cmd/dashboard/…`) have a crate of the same name under
+`crates/`.
 
 Firmware images are **not** in the repo (~130MB, vendor-supplied). Default
 location `~/Downloads/Luckfox_Lyra_Flash_250717/`; override with
@@ -45,12 +56,17 @@ The sections below that invoke `/root/html2fb` and `/root/fbtouch` describe how
 the panel and touch rotation work and are kept for that; the commands themselves
 would have to be recovered from git history or rewritten to run again.
 
-The renderer is the **omnidoc** repo; to move it, edit the `replace`
-line in `go.mod`, which points at `../omnidoc`.
+The renderer is the **omnidoc** repo; to move it, edit the `omnidoc` lines
+in the root `Cargo.toml`.
+
+**omnidoc must build for 32-bit ARM.** omnidoc CI runs a `cargo check` for
+`armv7-unknown-linux-gnueabihf`; `scripts/build.sh` builds for musl. On
+2026-11-30 the Go omnidoc failed on `GOARCH=arm` with a constant above 2^31
+used as an `int`; in Rust the same mistake is a `usize` overflow.
 
 ## Setup
 
-Requires Go, `adb` (Android platform-tools), and `dtc` (`brew install dtc`)
+Requires Rust (see Daily loop), `adb` (Android platform-tools), and `dtc` (`brew install dtc`)
 for inspecting device trees.
 
 `upgrade_tool` is not in the repo. Download `upgrade_tool_v2.44_for_mac.zip`
@@ -69,11 +85,17 @@ macOS `unzip` fails on mid-extraction.
 macOS 15 and earlier*. The scripts prefer `arch -x86_64` for that reason.
 
 **On macOS 27 there is no Rosetta**, so `arch -x86_64` fails with `Bad CPU type
-in executable` and takes every board script with it. The arm64 slice runs
-correctly there (verified 2026-09-16: `LD` enumerates and exits 0), so
-`common.sh` now probes for Rosetta and falls back to running it natively.
-Install Rosetta with `softwareupdate --install-rosetta` if you hit an arm64 bug.
-v2.44 is the newest macOS build Rockchip ships.
+in executable`. The macOS 27.2 update (around 2026-11-05) removed it from this
+Mac: `/Library/Apple/usr/libexec/oah/` holds only `RosettaLinux`. The Sep 22
+flashes worked because Rosetta was still installed then.
+
+**The arm64 slice cannot flash.** An earlier note here said it "runs correctly"
+on macOS 27. That was tested with `LD` only. On 2026-11-12, `UF` segfaulted in
+`pthread_mutex_init` before it opened the device, and `LD` returned nothing on
+two of four calls. Without Rosetta, `common.sh` sets `HAVE_ROSETTA=0`,
+`board_usb_mode` asks `rkdeveloptool ld`, and `flash.sh` writes with
+`rkdeveloptool` (`brew install rkdeveloptool`). See Flashing. v2.44 is the
+newest macOS build Rockchip ships.
 
 **Never run `upgrade_tool` under `sudo`, and never pipe its output.** Two
 separate ways to lose a board, both hit on 2026-09-15:
@@ -112,9 +134,10 @@ the loader with `Download boot ok`, never re-enumerated as `USB-MSC`, and
 answered nothing afterwards; its NAND did not boot either. usbplug dies in DRAM
 on that board. Nothing on the host changes that — return it.
 
-**Every board reports the same serial**, `b57290249a9b3206`, over adb and
-rockusb. It is a Luckfox constant, not a chip ID. Two boards on one Mac collide
-on adb; keep the second on wall power and WiFi only.
+**Boards on the 250717 images report the same serial**, `b57290249a9b3206`,
+over adb and rockusb. It is a Luckfox constant, not a chip ID. Two such boards
+on one Mac collide on adb; keep the second on wall power and WiFi only. Board
+`upnext-h` on the Zero W 261020 image reports `03cdc720db2aab3b` over adb.
 
 **A sandboxed shell reports a healthy board as a missing one.** Every tool that
 reaches the board fails *silently* without raw USB or network access — none of
@@ -144,29 +167,34 @@ board is on WiFi, SSH is unaffected by USB permissions and is the better path.
 ## Daily loop
 
 ```bash
-scripts/build.sh      # cross-compile to build/
-scripts/deploy.sh     # adb push to /root, chmod +x
-adb shell /root/html2fb -rotate 270 /root/page.html
+cargo test --workspace   # on the Mac
+scripts/build.sh         # build/dashboard and build/fb2png for the board
+scripts/deploy.sh build/dashboard
 ```
 
-Nothing else is needed for Go work — no Docker, no SDK, no network on the board.
+Setup, once: `rustup target add armv7-unknown-linux-musleabihf` and
+`brew install zig`. No Docker, no SDK, no network on the board.
 
-Cross-compile settings (in `scripts/common.sh`): `GOOS=linux GOARCH=arm GOARM=7
-CGO_ENABLED=0`, stripped with `-ldflags="-s -w"`. **`CGO_ENABLED=0` matters** —
-a static binary has no libc dependency, so it doesn't care what Buildroot ships.
+The board binary is a **static musl** executable for
+`armv7-unknown-linux-musleabihf`, so it does not depend on what libc Buildroot
+ships. `scripts/zcc` runs `zig cc` as the C compiler and linker (`ring`, under
+rustls, compiles some C); it removes the `--target` flag that rustc adds,
+which zig does not accept. The release profile (root `Cargo.toml`) is
+`opt-level = "s"`, LTO, stripped, `panic = "unwind"` (a panic in one frame is
+caught). The binary was 11 MB on 2026-12-05. `LUCKFOX_UNSTRIPPED=1` keeps
+symbols and line tables.
 
-Build a package from elsewhere:
-
-```bash
-scripts/build.sh -C ~/code/otherproject ./cmd/thing
-```
+The `--chime`, `--once`, `--html-out`, `--frame-log` and `--config` flags
+are the same as in Go, and both `-flag` and `--flag` are accepted, so the init
+script is unchanged. `--bands` was removed (omnidoc in Rust has no region
+render).
 
 ## Scripts
 
 | Script | What it does |
 |---|---|
 | `board-info.sh` | Board state: kernel, RAM, display mode, backlight, inputs. Read-only, works in Maskrom/Loader too. |
-| `build.sh` | Cross-compile Go for armv7 into `build/`. Verifies the ELF is really 32-bit ARM. |
+| `build.sh` | Cross-compile the Rust dashboard and `fb2png` for armv7 into `build/`. Verifies the ELF is really static 32-bit ARM. |
 | `deploy.sh` | `adb push` + `chmod +x` to `/root`. |
 | `flash.sh` | Write full firmware to SPI NAND. **Erases the board.** |
 | `set-dsi-panel.sh` | Set DSI panel timings in the boot partition. **Runs on the board.** |
@@ -176,12 +204,43 @@ scripts/build.sh -C ~/code/otherproject ./cmd/thing
 Full reflash wipes bootloader, kernel, and rootfs:
 
 ```bash
-adb shell reboot loader          # or hold BOOT while plugging in USB-C OTG
-scripts/flash.sh                 # ~2 min for 127MB
+# hold BOOT while plugging in USB-C OTG
+scripts/flash.sh <dir>/update.img     # ~2 min
 ```
+
+`adb shell reboot loader` did not work on 2026-11-12: the board came straight
+back to Linux. Use the BOOT button.
 
 `flash.sh` refuses to run unless the board is in Maskrom or Loader mode, and
 checks the image is a real `RKFW` container first.
+
+**Without Rosetta, `flash.sh` uses `rkdeveloptool`.** That tool cannot read the
+`RKFW` container, so it writes `uboot.img`, `boot.img` and `rootfs.img` from the
+same directory, at the offsets in `parameter.txt`. It does not write the loader
+or the GPT, because `ul` and `gpt` return "The device does not support this
+operation!" in Loader mode. When it writes `rootfs.img`, it detects UBI and
+erases the remainder of the partition. Verified on 2026-11-12 from Loader mode.
+The Maskrom path (`db` first) is untested.
+
+**Firmware images.** The current images are on the Luckfox Drive
+(`firmware/Buildroot`, link on <https://wiki.luckfox.com/Luckfox-Lyra/Download>).
+Older images are in `backup/<yyyy.mm>/`. `uvx gdown <file id>` downloads them.
+Use the `Zero_W_Flash` zips, not the `Lyra_Flash` zips. Only the Zero W image
+has the WiFi driver built for its own kernel.
+
+**After a Zero W 261020 flash**, in addition to the panel steps below:
+
+- Remove `S41dhcpcd` (rename it `off.S41dhcpcd`) and
+  `/etc/network/interfaces.d/wlan0`. Both start `dhcpcd` on wlan0, where it
+  competes with the `udhcpc` that `S99wlan0` runs. Neither is in the 250717
+  image.
+- Restore `/etc/wpa_supplicant.conf` and `/etc/default/lockupprobe`
+  (`TOUCH_KEEP=1`). Without that file, `S97lockupprobe` unbinds touch.
+- The CA bundle and the watchdog node are already in the image.
+  `set-watchdog.sh` reports "already present".
+- Do not install the USB audio modules from `build/modules`. They were built
+  for the base-Lyra `#3` kernel, and the image runs `#1 Aug 18 2026`. Rebuild
+  them first.
 
 **After every reflash the panel reverts to 800×1280** and shows a garbled,
 sheared image. Restore it:
@@ -237,7 +296,8 @@ verified on this hardware; the `7_0` entry is transcribed but untested.
 ## Display and touch
 
 `/dev/fb0` is **480×1920, XR24** (`XRGB8888` little-endian → bytes `B,G,R,X`).
-Stride is 3200 = width×4, no row padding.
+Stride is 1920 = width×4, no row padding. (An earlier note said 3200, which is
+not width×4; the dashboard writes 1920-byte rows and the panel is correct.)
 
 The panel is physically portrait. For a landscape UI, rotate:
 
@@ -276,6 +336,19 @@ done
 stopped dashboard leaves a frozen frame and no way to see kernel messages on the
 panel. Pick the vtcon whose `name` says "frame buffer"; the numbering is not
 guaranteed.
+
+`KEEP_FBCON=1` in `/etc/default/dashboard` keeps the console bound, so a kernel
+oops shows on the panel. The cost is the caret: a small dark block at the left
+edge, beside the weather icon. Board `upnext-h` had this set until 2026-11-12.
+If the caret is on the panel, look for that file first.
+
+**Boot shows console text, not an image.** The command line has `console=tty1`,
+and the kernel logs `route-dsi: failed to get logo,offset`: U-Boot gives it no
+logo. Two methods were examined on 2026-11-12 and neither was tried. An early
+init script can unbind the console and write a raw 480×1920 image to
+`/dev/fb0`; to remove the first ~2 s of kernel text also, remove `console=tty1`
+from the boot arguments with the in-place `fdtput` method. The Rockchip
+`logo.bmp` path needs U-Boot to start this DSI panel, which it does not do now.
 
 Vendor display test, if you suspect the pipeline:
 
@@ -327,6 +400,10 @@ authority` — so the dashboard connects and still shows STALE.
 
 **The clock** has no RTC and boots at 1970. There is no `ntpd`/`ntpdate`/
 `chrony`, but `rdate` is present; `S99wlan0` uses it once an address exists.
+The dashboard runs `rdate -s` again each hour (`cmd/dashboard/timesync.go`),
+because the clock drifts: board 1 was 1m54s slow after 30 days of uptime
+(2026-11-12), which showed as a late clock and a late chime. `rdate` is good
+to about one second.
 The system stays on UTC — the dashboard converts via its configured timezone.
 
 Verified from a cold boot: modules auto-load, `wlan0` associates, DHCP lease,
@@ -383,12 +460,12 @@ wrong is how the board gets stranded.
 The `dashboard` service renders the UpNext display: it fetches iCal calendars
 and Open-Meteo weather, generates HTML+SVG, rasterizes with omnidoc, and
 writes `/dev/fb0`. It also serves the configuration portal on `:80`
-as a goroutine in the same process — a settings save swaps the config pointer
+on threads in the same process — a settings save swaps the config pointer
 under the `Store` mutex and the next tick picks it up, so there is no IPC, no
 second binary, and nothing to restart.
 
 ```bash
-scripts/build.sh dashboard
+scripts/build.sh
 scripts/deploy.sh                                 # binaries + board/etc/init.d/
 adb push config.sample.json /root/config.json     # then edit in the iCal URLs
 adb shell /root/dashboard --once                  # single frame
@@ -415,7 +492,66 @@ picks up the new binary immediately, so a one-shot render can look correct while
 the panel still shows the old frame. Restart the service, then verify against
 `/dev/fb0` rather than a `--once` capture.
 
-**A frame takes ~10.3s on the board** (measured 2026-08-31, three consecutive
+**A frame takes ~4.7s on the board** (measured 2026-11-12 on `upnext-h`,
+omnidoc `9f5ca8f`, Go 1.27.1: layout ~0.57s, raster ~3.9s, pack ~0.22s, write
+~7ms). The ~10.3s figure below is from 2026-08-31 and is no longer correct for
+this board. Set `export DASHBOARD_FRAME_LOG=1` in `/etc/default/dashboard` to
+log each frame's timing; without it, only a scheduled frame that is more than
+1s late is logged.
+
+**The minute's frame is drawn before the minute.** The loop starts each frame
+a head start before the boundary (the last frame's duration + 1.5s), draws it
+as that minute, and holds the buffer until the boundary (`nextFrame` in
+`cmd/dashboard/loop.go`). Measured: the write returns 7–9ms after `:00`. Before
+2026-11-12 the frame was started on the boundary, so the clock changed a full
+render late, and a render that a fetch started near `:55` made the loop skip
+the next boundary. A frame from a tap, a save or a fetch is drawn for the
+present moment and written immediately.
+
+**A Rust frame takes ~1.8–2.1 s on the board** (`upnext` board, 2026-12-05,
+`--once --frame-log`: layout ~0.5 s, raster ~1.3–1.5 s, pack ~55 ms, write
+~10 ms). The service had `VmHWM` 36 MB after its first frames. Go's band
+rendering (`-bands`) is gone; for more than one core, measure the threads of
+`vello_cpu` first.
+
+**The board build uses mimalloc, not musl's allocator.** With musl's
+allocator, RSS grew ~375 KB a frame (~22 MB an hour) until the OOM killer
+ended the dashboard after ~17 h, on 2026-12-06 and again on 12-07. The second
+kill also left `wlan0` with an address but no traffic (ARP incomplete on the
+router) until a power cycle. The raster frees what it allocates (macOS
+`leaks`: 0 bytes), but musl did not reuse the memory; the same render loop
+with mimalloc stays flat at ~30 MB. Check `rss=` in `/root/health.log` after
+a day of running: it must stay flat.
+
+**Time zones come from the binary, not the board.** The Buildroot image has
+`zoneinfo/America -> posix/America`; jiff skips `posix` and does not follow
+the symlink, so the system database did not find `America/Chicago` and the
+panel showed UTC. `upnext_config::time_zone` uses jiff's bundled database.
+Use it, not `TimeZone::get`.
+
+**Rollback to Go.** Board `upnext` keeps the last Go binary at
+`/root/dashboard.go`. To run it, put `DAEMON=/root/dashboard.go` in
+`/etc/default/dashboard` (`S99zdashboard` reads it before it chooses the
+binary) and restart. A new Go build needs a commit before 2026-12-05 and a Go
+omnidoc checkout.
+
+**A Go binary must not use the Green Tea collector** (for a rollback
+build). A Go 1.27.1 build with it died twice in 40 minutes on `upnext-h` with
+heap faults in `mheap` (`docs/lockups.md` section 16). Build Go with
+`GOEXPERIMENT=nogreenteagc`; `go version <file>` must say `X:nogreenteagc`.
+
+**`S99zdashboard restart` was followed by a hang three times on 2026-11-12.**
+Six restarts in 45 minutes on `upnext-h`; three were followed within seconds
+to minutes by a hang and a watchdog reset. The third left a trace in
+`/sys/fs/pstore/console-ramoops-0`: `Bad mode in interrupt handler detected`,
+`Internal error: Oops - BUG`, in `swapper/0` at `__irq_invalid`, 17s after the
+console lines that `stop` and `start` cause (`switching to colour frame buffer
+device`, then `dummy device`). All three were with a Green Tea binary. Not
+investigated further. To put a new binary in service without the console
+rebind, swap the file and `kill` the dashboard; the supervisor starts the new
+one in 5–10s and files the old log under `/root/crashes`.
+
+An older measurement: **~10.3s** (2026-08-31, three consecutive
 `--once` runs: 10.1 / 10.3 / 10.4s, including the calendar and weather fetches).
 The same document rasterizes in 172ms on an M4 Pro, so this is the renderer on a
 1.2GHz Cortex-A7, not the network.
@@ -447,8 +583,9 @@ Two layers, built 2026-09-24. Applied to board 3 (stock Zero W image) on
 without either.
 
 **Hardware.** The RK3506 has two Synopsys watchdogs and the kernel has
-`dw_wdt` compiled in, but Luckfox's device tree carries no node for either,
-so there is no `/dev/watchdog`. `set-watchdog.sh` (deployed to `/root`) adds
+`dw_wdt` compiled in, but the 250717 device trees carry no node for either,
+so there is no `/dev/watchdog`. The Zero W 261020 image has the nodes already
+(`/dev/watchdog0` and `/dev/watchdog1`). `set-watchdog.sh` (deployed to `/root`) adds
 WDT0 at `0xff260000` to the boot partition's device tree by the same in-place
 `fdtput` path as `set-dsi-panel.sh`, with the resource entry's SHA-1 and size
 recomputed. The dtb sits directly in front of `logo.bmp` with only a few
@@ -536,8 +673,10 @@ and running `start`; the reboot path is untested until the soak ends.
 **Meeting chime.** `internal/chime` synthesizes a short C5-E5-G5 bell
 arpeggio (1.4s, 22.05kHz mono, ~60KB, written to `/tmp` on first use) and
 plays it through `aplay` when a timed, unmuted event's start minute arrives.
-The check runs after every render; `chime.Notifier` rings each start once,
-tolerates a late tick (90s grace), and ignores events already under way at
+`chimeLoop` in `cmd/dashboard` sleeps until the next start and is independent
+of the render loop, so a chime is not delayed by a frame. (Not yet heard on
+hardware after this change of 2026-11-12.) `chime.Notifier` rings each start
+once, has a 90s grace, and ignores events already under way at
 boot. Without a sound card `Play` returns `ErrNoCard` before doing anything,
 so a speakerless board is silent and logs nothing. `"sound": {"chime": false}`
 in `config.json` turns it off. Hear it on a board without touching the
@@ -703,6 +842,17 @@ occurrence targetable), and are dropped in `model.Build` before the timed and
 all-day split — so a mute removes the event from the card row, the ribbon, and
 the NOW/NEXT headline together. Unhide them from the settings page.
 
+**A cancelled event shows with a red slash, but only if you accepted it.**
+Google returns cancelled occurrences only with `showDeleted=true`, which the
+fetch sends. A cancelled event with any other RSVP is dropped at fetch time,
+as is a declined one; iCal applies the same rule to `STATUS:CANCELLED`
+(`calendar.KeepCancelled`). A kept one is a card at its start time and
+nothing else: it is left out of clusters, free-time chips, the NOW anchor,
+the NOW/NEXT headline, the weather window and the chime (`Event.Active`).
+A cancelled all-day event is not shown. Before 2026-11-30 cancelled Google
+events were dropped completely, which made a cancelled 1:1 look like a missing
+event.
+
 Taps and the minute loop both render, serialized by `renderMu`. The dialog
 pointer has its **own** mutex: sharing one deadlocked the process on the first
 tap and froze the panel, which is now covered by a test.
@@ -721,6 +871,26 @@ tests. What cannot: that a real finger produces the events the decoder expects.
 Panel↔device coordinates, for reading a tap by hand:
 `deviceX = 479 - panelY`, `deviceY = panelX`.
 
+**Go owns every x position in the agenda row.** `model.BuildAgenda` gives each
+entry `XPx` and `WidthPx`; the template prints them as inline `left` and
+`width` through `CardRow.ScreenX`, and the entries are `position: absolute`.
+The NOW bar, the elapsed shade (`Card.ElapsedPx`), the tap rects and the
+weather window all come from those values. `#agenda-row` must have no flex,
+gap, padding or transform, and no entry may take its width from its content.
+
+The row was a flex row until 2026-11-12. A day heading took the width of its
+text while the model assumed 45px, so with two headings in front of a meeting
+the bar was 294px left of the moment it stood for, and the tap rects were off
+by the same amount. The model tests could not fail on it: they rebuilt the row
+from the model's own constants. `internal/view/nowbar_test.go` reads the
+raster instead, and `TestStylesheetMatchesModelGeometry` fails if the
+stylesheet takes horizontal layout back.
+
+Day headings have stated widths (`DaySep*WidthPx`), and a dated heading is set
+on two lines. In a meeting wider than the panel the row scrolls to keep the bar
+in view; the bar is not clamped. `vm.Now` is in the panel's zone, which is what
+makes the weather axis read local hours.
+
 **`WithPageSize(1920, 480)` is required.** omnidoc defaults to a 1280px
 layout viewport, and its fit-within sizing preserves aspect ratio — so without
 it the page renders 1280×480 and is pillarboxed with white.
@@ -729,7 +899,7 @@ Verify what the panel actually shows:
 
 ```bash
 adb shell cat /dev/fb0 > /tmp/fb.raw
-go run ./tools/fb2png /tmp/fb.raw /tmp/panel.png 480 1920 unrotate
+cargo run --release -p upnext-fb --bin fb2png -- /tmp/fb.raw /tmp/panel.png 480 1920 unrotate
 ```
 
 **The design renders in full as of omnidoc `15ea0c4`** (verified
@@ -740,13 +910,22 @@ upstream, so `style.css` is ordinary CSS again — `line-height`, `color-mix()`,
 work. Roughly 200 lines of workaround came back out, including a Go module that
 measured glyph advances from the embedded TTFs to truncate titles.
 
-**One engine gap remains**, in `docs/omnidoc-gaps.md` with a runnable case in
-`docs/engine-probes/`: a shrink-to-fit box in a vertical `writing-mode` is sized
-on the horizontal axis, so an auto-width vertical box comes out as wide as its
-text is long. The fix is to state a `width`; `#now-bar-label` does, and says so.
-The other standing item is `sysfont`, which matches a registry rather than the
-disk — that is why fonts ship via `@font-face` and `view.FontLoader` instead of
-being installed on the board.
+**Engine gaps are listed in `docs/omnidoc-gaps.md`**, some with runnable cases
+in `docs/engine-probes/`. Read it before you debug a layout. The ones that
+catch new work most often:
+
+- **`opacity` has no effect** (gap 22). The `opacity` on `.past` and `.ghost`
+  cards has never shown on the panel. Dim with colour.
+- **An absolute child of a flex box is offset from the content box** (23), not
+  the padding box. Put an overlay outside the flex box. The cancelled slash
+  is a separate `#agenda-row` entry for this reason.
+- **Percentages inside an inline `<svg>` draw nothing** (24). Use pixel
+  `width`/`height` and pixel coordinates.
+- A shrink-to-fit box in a vertical `writing-mode` is sized on the horizontal
+  axis (14b). State a `width`; `#now-bar-label` does, and says so.
+- `sysfont` matches a registry rather than the disk (3). That is why fonts
+  ship via `@font-face` and `view.FontLoader` instead of being installed on
+  the board.
 
 `writing-mode` itself works as of `8f7a2f9`/`4543fa3`, so the NOW label is the
 string `NOW` with `writing-mode: vertical-rl; text-orientation: upright` rather
@@ -787,7 +966,7 @@ and the host-side raster, because nothing clips at the document level.
 
 - **`/tmp`, `/var/log`, `/run` are tmpfs** — they vanish on reboot. `/root` is
   persistent (UBI on NAND).
-- **Rootfs has ~90MB free.** A Go binary is 2–15MB; put large data on a microSD
+- **Rootfs has ~90MB free.** The dashboard is 11MB; put large data on a microSD
   card rather than NAND.
 - **`upgrade_tool RSM`** (read secure mode) is not implemented on this loader —
   it reports "did not support this operation" regardless of mode.

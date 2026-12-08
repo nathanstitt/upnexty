@@ -1,0 +1,16 @@
+[package]
+name = "upnext-chart"
+version = "0.1.0"
+description = "Renders the weather strip and condition icons as inline SVG."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+upnext-model.workspace = true
+upnext-weather.workspace = true
+
+[lints]
+workspace = true
