@@ -1,0 +1,3 @@
+#!/bin/sh
+# Archiver for the armv7 musl build (see zcc).
+exec zig ar "$@"

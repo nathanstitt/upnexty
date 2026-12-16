@@ -1,0 +1,17 @@
+[package]
+name = "upnext-model"
+version = "0.1.0"
+description = "Turns fetched calendar and weather data into the panel's positioned view model."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+upnext-calendar.workspace = true
+upnext-config.workspace = true
+upnext-weather.workspace = true
+jiff.workspace = true
+
+[lints]
+workspace = true

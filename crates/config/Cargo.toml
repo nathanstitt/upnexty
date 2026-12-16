@@ -1,0 +1,18 @@
+[package]
+name = "upnext-config"
+version = "0.1.0"
+description = "Loads, validates and saves the dashboard's config.json."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

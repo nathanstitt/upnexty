@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block content %}
+{% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+
+<h1>Network</h1>
+{% if !wifi_error.is_empty() %}<p class="error">{{ wifi_error }}</p>{% endif %}
+<form method="post" action="/save/wifi">
+  <div class="row">
+    <label for="ssid">Network</label><span class="rule"></span>
+    <div class="field">
+      <input id="ssid" name="ssid" type="text" value="{{ cfg.wifi.ssid }}" autocapitalize="off" autocorrect="off">
+    </div>
+  </div>
+  <div class="row">
+    <label for="wifipw">Password</label><span class="rule"></span>
+    <div class="field">
+      <input id="wifipw" name="password" type="password" placeholder="Leave blank to keep current">
+    </div>
+  </div>
+  <button type="submit">Save network</button>
+</form>
+
+<h1>Device name</h1>
+<form method="post" action="/save/hostname">
+  <div class="row">
+    <label for="hostname">Hostname</label><span class="rule"></span>
+    <div class="field">
+      <input id="hostname" name="hostname" type="text" value="{{ cfg.device.hostname }}" class="mono" placeholder="{{ hostname }}" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <p class="hint">The name this board announces to the router, so it can be
+        reached by name instead of by address. Letters, numbers and hyphens.
+        Takes effect on the network the next time the board joins Wi-Fi.</p>
+    </div>
+  </div>
+  <button type="submit">Save device name</button>
+</form>
+
+<h1>Calendars</h1>
+<form method="post" action="/save/calendars">
+  {% if ical_feeds.is_empty() %}
+    <p class="empty">No calendar feeds yet — add one, or connect a Google account below.</p>
+  {% endif %}
+  {#- iCal sources only. A Google calendar has no URL and is not edited here:
+      it comes from connecting an account, and a blank row would invite
+      someone to type over it. #}
+  {% for c in ical_feeds %}
+  <div class="row">
+    <label for="calname{{ loop.index0 }}">Feed {{ loop.index0 }}</label><span class="rule"></span>
+    <div class="field">
+      <input id="calname{{ loop.index0 }}" name="name" type="text" value="{{ c.name }}" placeholder="Name">
+      <input name="url" type="url" value="{{ c.url }}" placeholder="https://…" class="mono" style="margin-top:8px">
+    </div>
+  </div>
+  {% endfor %}
+  <div class="row">
+    <label for="newname">Add</label><span class="rule"></span>
+    <div class="field">
+      <input id="newname" name="name" type="text" placeholder="Name">
+      <input name="url" type="url" placeholder="Calendar address (webcal or https)" class="mono" style="margin-top:8px">
+      <p class="hint">Find this in your calendar's sharing settings, as a secret address in iCal format.</p>
+    </div>
+  </div>
+  <button type="submit">Save calendars</button>
+</form>
+
+{% if let Some(g) = google %}
+<h1>Google Calendar</h1>
+{% if !g.error.is_empty() %}<p class="error">{{ g.error }}</p>{% endif %}
+
+{% if let Some(p) = g.pairing %}
+{#- A flow is running. The code is on the panel, and repeated here because
+    the phone that pressed the button is likely still in the user's hand. #}
+<div class="row">
+  <label>Waiting</label><span class="rule"></span>
+  <div class="field">
+    <p>Go to <a class="mono" href="{{ p.href }}" target="_blank" rel="noopener">{{ p.verification_url }}</a> and enter:</p>
+    <p class="mono" style="font-size:1.6em;letter-spacing:0.08em">{{ p.user_code }}</p>
+    <p class="hint">This code is also on the panel. Reload this page once you have finished.</p>
+  </div>
+</div>
+{% else %}
+
+{% for acct in g.accounts %}
+<div class="row">
+  <label>{{ acct.email }}</label><span class="rule"></span>
+  <div class="field">
+    {% if !acct.available.is_empty() %}
+    {#- The picker: every calendar the account can read, ticked when the panel
+        shows it. Name and colour ride along as hidden fields, so saving needs
+        no second trip to Google. #}
+    <form method="post" action="/google/calendars">
+      <input type="hidden" name="account" value="{{ acct.email }}">
+      <ul class="cal-list">
+      {% for cal in acct.available %}
+        <li><label>
+          <input type="checkbox" name="cal" value="{{ cal.id }}"{% if cal.selected %} checked{% endif %}>
+          {{ cal.name }}{% if cal.primary %} <span class="hint">(primary)</span>{% endif %}
+        </label>
+        <input type="hidden" name="name_{{ cal.id }}" value="{{ cal.name }}">
+        <input type="hidden" name="color_{{ cal.id }}" value="{{ cal.color }}"></li>
+      {% endfor %}
+      </ul>
+      <button type="submit" class="secondary">Show ticked calendars</button>
+    </form>
+    {% else %}
+      {% if !acct.list_error.is_empty() %}<p class="error">{{ acct.list_error }}</p>{% endif %}
+      {% if !acct.calendars.is_empty() %}
+      <ul class="cal-list">{% for c in acct.calendars %}<li>{{ c }}</li>{% endfor %}</ul>
+      {% else %}
+      <p class="hint">Connected, but no calendars from this account are shown yet.</p>
+      {% endif %}
+    {% endif %}
+    <form method="post" action="/google/disconnect" style="margin-top:8px">
+      <input type="hidden" name="account" value="{{ acct.email }}">
+      {#- Says what it removes: a bare "Disconnect" does not say that the
+          account's calendars leave the panel too. #}
+      <button type="submit" class="secondary">Disconnect{% if !acct.calendars.is_empty() %} and remove {{ acct.calendars.len() }} calendar{% if acct.calendars.len() > 1 %}s{% endif %}{% endif %}</button>
+    </form>
+  </div>
+</div>
+{% endfor %}
+
+<form method="post" action="/google/connect">
+  <div class="row">
+    <label>Add account</label><span class="rule"></span>
+    <div class="field">
+      <button type="submit">Connect Google Calendar</button>
+      <p class="hint">A code will appear on the panel. Enter it at <a href="https://www.google.com/device" target="_blank" rel="noopener">google.com/device</a> on your phone.</p>
+    </div>
+  </div>
+</form>
+{% endif %}
+{% endif %}
+
+<h1>Place</h1>
+<form method="post" action="/save/place">
+  <div class="row">
+    <label for="lat">Where you are</label><span class="rule"></span>
+    <div class="field">
+      <input id="lat" name="latitude" type="text" value="{{ cfg.location.latitude }}" class="mono" placeholder="Latitude">
+      <input name="longitude" type="text" value="{{ cfg.location.longitude }}" class="mono" placeholder="Longitude" style="margin-top:8px">
+      <p class="hint">Used for the weather forecast.</p>
+    </div>
+  </div>
+  <div class="row">
+    <label for="tz">Time zone</label><span class="rule"></span>
+    <div class="field">
+      <input id="tz" name="timezone" type="text" value="{{ cfg.location.timezone }}" class="mono" placeholder="America/Chicago">
+    </div>
+  </div>
+  <button type="submit">Save place</button>
+</form>
+
+<h1>Display</h1>
+<form method="post" action="/save/display">
+  <div class="row">
+    <label for="bright">Brightness</label><span class="rule"></span>
+    <div class="field">
+      <input id="bright" name="brightness" type="range" min="0" max="255" value="{{ cfg.brightness() }}">
+      <p class="hint">Zero turns the panel off.</p>
+    </div>
+  </div>
+  <div class="row">
+    <label for="clock">Clock</label><span class="rule"></span>
+    <div class="field">
+      <label><input id="clock" name="clock_24h" type="checkbox" {% if cfg.units.clock_24h %}checked{% endif %}> 24-hour</label>
+    </div>
+  </div>
+  <div class="row">
+    <label for="unit">Temperature</label><span class="rule"></span>
+    <div class="field">
+      <select id="unit" name="temperature">
+        <option value="fahrenheit" {% if !celsius %}selected{% endif %}>Fahrenheit</option>
+        <option value="celsius" {% if celsius %}selected{% endif %}>Celsius</option>
+      </select>
+    </div>
+  </div>
+  <button type="submit">Save display</button>
+</form>
+
+{% if !cfg.muted.is_empty() %}
+<h1>Hidden events</h1>
+<p class="hint">Tapped &ldquo;Hide from panel&rdquo; on the display. They stay in
+  your calendar &mdash; this only controls what the panel shows.</p>
+{% for m in cfg.muted %}
+<form method="post" action="/unmute" class="row">
+  <label>{{ m.title }}</label><span class="rule"></span>
+  <div class="field">
+    <input type="hidden" name="key" value="{{ m.key }}">
+    <button type="submit">Show again</button>
+  </div>
+</form>
+{% endfor %}
+{% endif %}
+
+<h1>Admin password</h1>
+<form method="post" action="/save/password">
+  <div class="row">
+    <label for="adminpw">New password</label><span class="rule"></span>
+    <div class="field">
+      <input id="adminpw" name="password" type="password" placeholder="Leave blank to keep current">
+      {% if !password_set %}
+      <p class="hint">Currently the device default: <span class="mono">{{ default_password }}</span></p>
+      {% else %}
+      <p class="hint">A password is set. If you lose it, the only way back in is to clear <span class="mono">portal.password_hash</span> in config.json over a USB cable.</p>
+      {% endif %}
+    </div>
+  </div>
+  <button type="submit">Save password</button>
+</form>
+{% endblock %}

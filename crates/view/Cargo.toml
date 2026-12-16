@@ -1,0 +1,26 @@
+[package]
+name = "upnext-view"
+version = "0.1.0"
+description = "Renders the view model to a complete, self-contained HTML document."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+askama.workspace = true
+jiff.workspace = true
+omnidoc-resource.workspace = true
+thiserror.workspace = true
+upnext-chart.workspace = true
+upnext-model.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+upnext-calendar.workspace = true
+upnext-config.workspace = true
+upnext-fb.workspace = true
+upnext-weather.workspace = true
+
+[lints]
+workspace = true

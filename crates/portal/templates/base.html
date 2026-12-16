@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UpNext setup</title>
+<link rel="stylesheet" href="/portal.css">
+</head>
+<body>
+<div class="wrap">
+{%- block status %}
+  <div class="status{% if !chrome.connected %} down{% endif %}">
+    <span class="dot"></span>
+    <span class="what">{% if chrome.connected %}Connected{% else %}Setup mode{% endif %}</span>
+    <span class="where">{% if chrome.connected %}{{ chrome.ssid }} · {{ chrome.ip }}{% else %}{{ chrome.ap_name }}{% endif %}</span>
+  </div>
+{%- endblock %}
+{% block content %}{% endblock %}
+</div>
+</body>
+</html>

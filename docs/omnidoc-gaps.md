@@ -4,7 +4,8 @@
 > renamed from doctaculous. Every finding here is a measurement: rasterize the
 > case and assert on the size of the box you are making a claim about.
 
-Nine findings are live — two found on 2026-08-31 building the tap dialog, two
+Thirteen findings are live — 22 to 25 found on 2026-11-30 drawing the
+cancelled-event slash; two found on 2026-08-31 building the tap dialog, two
 more (17, 18) building the left panel's vertical layout, and three (18b, 20,
 21) on 2026-09-01 fixing spacing and alignment that had been reported as done.
 All of them cost several wrong diagnoses before a control case settled them.
@@ -23,6 +24,10 @@ the removals stay traceable.
 | 19 | a flex row is far taller than its content and ignores its own padding | rows pad themselves out, opening dead space | **open** |
 | 16 | `display: contents` unimplemented | grid rows collapse onto each other | **open** |
 | 14b | vertical shrink-to-fit box sized on the horizontal axis | auto-width box far too wide | **open** |
+| 22 | `opacity` is ignored | `.past` and `.ghost` cards paint at full strength | **open** |
+| 23 | an absolute child of a flex box is offset from the content box | `top: 0; left: 0` lands inside the padding | **open** |
+| 24 | percentages in an inline `<svg>` do not draw | percentage coordinates and a percentage-sized box draw nothing | **open** |
+| 25 | `RasterizePageRegion` is not pixel-identical to a crop of `RasterizePage` | 1/255 colour error near a band edge | **open** |
 | 3 | `sysfont` matches a registry, not the disk | installed font never found | open (by design) |
 
 14b and 15 have runnable cases in `engine-probes/`. 3 does not: it is about
@@ -284,6 +289,61 @@ even when every such box states a width and is sized correctly — the log marks
 "this document has one of these", not "this box is wrong". Measure the box.
 
 ---
+
+## 22. `opacity` is ignored
+
+Found 2026-11-30 while dimming a cancelled card. Four 196x218 boxes on `#000`,
+each `background: #234` with white text: one plain, one with `opacity: 0.3` on
+a single class, one on a compound class (`.c.o`), one inline. All four painted
+the same colour. A text child with `opacity: 0.3` also painted at full
+strength.
+
+This means the existing `opacity` on `.evt.past` (0.4) and `.evt.ghost` (0.5)
+has never had an effect on the panel. Past and ghost cards are told apart only
+by their other declarations (colours, dashed border, stripes).
+
+**Workaround:** dim with colour. `.evt.cancelled` sets its title and time to
+`--text-mid` and does not use `opacity`.
+
+## 23. An absolute child of a flex box is offset from the content box
+
+Found 2026-11-30. In a `display: flex` card with `padding: 14px 18px`, a child
+with `position: absolute; top: 0; left: 0` was painted at the content box's
+corner, 14px down and 18px in. CSS measures it from the padding box. The same
+child in a box that is not flex lands at the corner. `top: -1px; left: -1px`
+moved it by 1px, so the offsets apply; only their origin is wrong.
+`right`/`bottom` (the card badge) were not measured.
+
+**Workaround:** do not put the overlay inside the flex box. The cancelled slash
+is a separate entry in `#agenda-row`, which is not flex, at the card's `left`
+and `width`. It lands on the card in this engine and in a browser alike. A
+negative-offset hack would be correct here and wrong in a browser.
+
+## 24. Percentages in an inline `<svg>` do not draw
+
+Found 2026-11-30. `<line x1="0" y1="100%" x2="100%" y2="0">` drew only the
+round cap at the origin. `<svg width="100%" height="100%">` drew nothing, with
+or without a CSS size. A `viewBox` stretched by `preserveAspectRatio="none"`
+in a CSS-sized box drew a line that stopped short of the box's corner.
+
+What works: pixel `width`/`height` attributes on the `<svg>` and pixel
+coordinates on the line. `vector-effect="non-scaling-stroke"` with a `viewBox`
+also works when the `<svg>` has pixel attributes. The slash uses the plain
+pixel form, with the card's size from the model (`Card.WidthPx`,
+`Card.HeightPx`).
+
+## 25. `RasterizePageRegion` is not pixel-identical to a crop of `RasterizePage`
+
+Found 2026-11-30 by `TestBandedRasterMatchesTheWholePage`
+(`internal/view/bands_test.go`). With 4 bands on the `headingsVM` page, pixel
+(486,431) is `[163 112 27]` banded and `[162 111 27]` whole. That is 6px
+right of the band edge at x=480, in the forecast row. 2 and 3 bands were not
+reached, because the test stops at the first difference.
+
+The size of the error does not show on the panel, but it falsifies the claim
+in `fb.Bands`'s comment that strips "assemble into the same image". Probably
+an effect (blur, gradient or anti-aliasing) evaluated relative to the region's
+origin. Not investigated in omnidoc.
 
 ## 3. `sysfont`'s registry lacks most families
 

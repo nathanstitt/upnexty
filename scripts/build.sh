@@ -1,54 +1,48 @@
 #!/bin/bash
-# Cross-compile Go commands for the board.
+# Cross-compile the dashboard for the board.
 #
-#   scripts/build.sh                      # build the default set
-#   scripts/build.sh ./cmd/mytool         # build one package
-#   scripts/build.sh -C ~/code/other ./cmd/x
+#   scripts/build.sh                # build/dashboard and build/fb2png
+#   scripts/build.sh dashboard      # the same
 #
-# Output goes to build/ in this repo. The board is armv7 with a Buildroot
-# rootfs, so binaries are static (CGO_ENABLED=0) and stripped.
+# The board is armv7 (Cortex-A7) with a Buildroot rootfs, so the binary is a
+# static musl executable: it does not depend on the libc of the image.
+# Requires: rustup target armv7-unknown-linux-musleabihf, zig (brew install zig).
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-need go
+need cargo
+need zig "brew install zig"
+rustup target list --installed | grep -qx "$RUST_TARGET" ||
+	die "missing Rust target -- rustup target add $RUST_TARGET"
 
-MODULE_DIR="$REPO_ROOT"
-if [ "${1:-}" = "-C" ]; then
-	MODULE_DIR="$2"
-	shift 2
+[ "${1:-}" = "dashboard" ] && shift
+[ $# -eq 0 ] || die "unknown arguments: $*"
+
+# zcc drops the --target flag that rustc adds, which zig does not accept.
+target_var="$(echo "$RUST_TARGET" | tr 'a-z-' 'A-Z_')"
+export "CC_${RUST_TARGET//-/_}=$REPO_ROOT/scripts/zcc"
+export "AR_${RUST_TARGET//-/_}=$REPO_ROOT/scripts/zar"
+export "CARGO_TARGET_${target_var}_LINKER=$REPO_ROOT/scripts/zcc"
+export "CARGO_TARGET_${target_var}_RUSTFLAGS=-C link-self-contained=no -C target-cpu=cortex-a7"
+
+if [ -n "${LUCKFOX_UNSTRIPPED:-}" ]; then
+	# Symbols and line tables, to read a crash.
+	export CARGO_PROFILE_RELEASE_STRIP=false
+	export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
 fi
 
-# "dashboard" is accepted for symmetry with the docs; it is also the default,
-# since it is the only command this repo ships.
-#
-# The no-arg case used to build ./cmd/html2fb and ./cmd/fbtouch out of the
-# renderer's repo. Those commands do not exist in omnidoc and are not needed:
-# the dashboard rasterizes in-process through internal/fb. Stale binaries may
-# still be sitting in build/ from before the rename.
-if [ "${1:-}" = "dashboard" ]; then
-	shift
-fi
-# Only default the package when building THIS repo -- with -C the caller named
-# another module, and ./cmd/dashboard would not exist there.
-if [ $# -eq 0 ]; then
-	[ "$MODULE_DIR" = "$REPO_ROOT" ] || die "no packages to build in $MODULE_DIR"
-	set -- ./cmd/dashboard
-fi
+info "building dashboard for $RUST_TARGET"
+(cd "$REPO_ROOT" && cargo build --locked --release --target "$RUST_TARGET" \
+	-p dashboard -p upnext-fb --bins)
 
 OUT="$REPO_ROOT/build"
 mkdir -p "$OUT"
+cp "$REPO_ROOT/target/$RUST_TARGET/release/dashboard" "$OUT/dashboard"
+cp "$REPO_ROOT/target/$RUST_TARGET/release/fb2png" "$OUT/fb2png"
 
-for pkg in "$@"; do
-	name="$(basename "$pkg")"
-	info "building $name for $GOOS/$GOARCH (v$GOARM)"
-	(cd "$MODULE_DIR" && go build -ldflags="$GO_LDFLAGS" -o "$OUT/$name" "$pkg")
+# A host-arch binary would fail on the board with a confusing exec error.
+for name in dashboard fb2png; do
+	file "$OUT/$name" | grep -q "ELF 32-bit LSB.*ARM.*statically linked" ||
+		die "$name is not a static 32-bit ARM binary: $(file "$OUT/$name")"
 	printf '    %s  %s\n' "$(du -h "$OUT/$name" | cut -f1)" "$OUT/$name"
-done
-
-# A host-arch binary here would fail on the board with a confusing exec error,
-# so confirm the ELF header actually says 32-bit ARM.
-for pkg in "$@"; do
-	name="$(basename "$pkg")"
-	file "$OUT/$name" | grep -q "ELF 32-bit LSB.*ARM" ||
-		die "$name is not a 32-bit ARM binary -- check GOARCH"
 done

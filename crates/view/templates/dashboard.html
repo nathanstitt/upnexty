@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>UpNext</title>
+<style>{{ css|safe }}</style>
+</head>
+<body>
+<div id="app">
+  <aside id="now-block">
+    <div id="clock-row">
+      <span id="clock-time">{{ vm.clock_time }}</span>
+      <span id="clock-date">{{ vm.clock_date }}</span>
+    </div>
+
+    {% if let Some(cur) = vm.current %}
+    <div id="wx-widget">
+      <span id="wx-icon">{{ self.icon(cur.code, 50)|safe }}</span>
+      <div id="wx-temp-block">
+        <div id="wx-temp">{{ self.degrees(cur.temp) }}&deg;</div>
+        <div id="wx-desc">{{ self.describe(cur.code) }}</div>
+      </div>
+      <div id="wx-precip-col">
+        <div id="wx-precip-pct">{{ today_pop }}</div>
+        <div id="wx-precip-label">Rain</div>
+      </div>
+    </div>
+    {% endif %}
+
+    {#- The tags inside #now-content trim their whitespace so the flex
+        container's children are the real groups and nothing else: omnidoc
+        does not wrap a bare text child of a flex container in an anonymous
+        flex item (docs/omnidoc-gaps.md #15). -#}
+    <div id="now-content">{%- if let Some(setup) = vm.setup -%}
+      {#- Each state is wrapped like .nb-now, so #now-content's space-between
+          sees one group and centres it. -#}
+      {%- if setup.pairing() -%}
+      {#- A Google device-flow code is waiting. The browser that started the
+          flow was answered before Google issued the code, so the panel is
+          the only place it can appear. Before Connecting: pairing needs a
+          working network and association tears one down, and the code is
+          the one with a deadline. -#}
+      <div class="nb-now">
+        <div class="sh-lead">Connect Google</div>
+        {#- The scheme is stripped for display: it pushes the part someone
+            types onto a second line. -#}
+        <div class="sh-step">Go to <span class="sh-mono">{{ setup.pair_host() }}</span></div>
+        <div class="sh-step">Code <span class="sh-mono">{{ setup.pair_code }}</span></div>
+      </div>
+      {%- else if !setup.connecting.is_empty() -%}
+      {#- An association attempt is running. The browser that submitted the
+          form loses its connection as the AP comes down, so only the panel
+          can report progress. -#}
+      <div class="nb-now">
+        <div class="sh-lead">Connecting</div>
+        <div class="sh-step">Joining <span class="sh-mono">{{ setup.connecting }}</span></div>
+        <div class="sh-step sh-wait">This takes about a minute&hellip;</div>
+      </div>
+      {%- else -%}
+      <div class="nb-now">
+        <div class="sh-lead">Set me up</div>
+        <div class="sh-step">Join Wi-Fi <span class="sh-mono">{{ setup.ap_name }}</span></div>
+        {% if !setup.url.is_empty() %}<div class="sh-step">Then go to <span class="sh-mono">{{ setup.url }}</span></div>{% endif %}
+        <div class="sh-step">Password <span class="sh-mono">{% if setup.password.is_empty() %}unavailable{% else %}{{ setup.password }}{% endif %}</span></div>
+      </div>
+      {%- endif -%}
+      {%- else if vm.loading -%}
+      <div class="nb-now">
+        <div class="nb-lead">Starting up</div>
+        <div class="nb-title" style="border-left:3px solid #4a90d9">Fetching&hellip;</div>
+      </div>
+      {%- else -%}
+      {%- let nb = vm.now_block -%}
+      {#- The headline and the next-up preview are two groups, so
+          #now-content can space them apart. -#}
+      {%- if nb.is_done() -%}
+      {#- End of day: the mark, the message, and a quote if one has been
+          fetched, centred as a group. -#}
+      <div class="nb-now nb-done">
+        <div class="nb-cheers">{{ cheers|safe }}</div>
+        <div class="nb-done-msg">{{ nb.big() }}</div>
+        {% if let Some(quote) = nb.quote() %}{% if !quote.text.is_empty() %}
+        <div class="nb-quote">&ldquo;{{ quote.text }}&rdquo;</div>
+        {% if !quote.author.is_empty() %}<div class="nb-quote-author">&mdash; {{ quote.author }}</div>{% endif %}
+        {% endif %}{% endif %}
+      </div>
+      {%- else -%}
+      <div class="nb-now">
+        {% if !nb.lead().is_empty() %}<div class="nb-lead">{{ nb.lead() }}</div>{% endif %}
+        {% if nb.big_is_duration() %}
+        <div class="nb-free{% if nb.big_urgent() %} urgent{% endif %}">{{ nb.big() }}</div>
+        {% else %}
+        <div class="nb-title" style="border-left:3px solid {{ self.color(nb.accent()) }}">{{ nb.big() }}</div>
+        {% endif %}
+        {% if !nb.sub().is_empty() %}
+          {% if nb.big_urgent() %}
+          <div class="nb-sub-title" style="border-left:3px solid {{ self.color(nb.accent()) }}">{{ nb.sub() }}</div>
+          {% else %}
+          <div class="nb-countdown">{{ nb.sub() }}</div>
+          {% endif %}
+        {% endif %}
+      </div>
+      {%- endif -%}
+      {%- if let Some(next) = nb.next -%}
+      <div class="nb-next-gap"></div>
+      <div class="nb-next">
+        <div class="nb-next-lead">{{ next.lead }}</div>
+        <div class="nb-next-title">{{ next.title }}</div>
+        <div class="nb-next-at">{{ next.at }}</div>
+      </div>
+      {%- endif -%}
+      {%- endif -%}<div class="nb-pad"></div></div>
+  </aside>
+
+  <div id="timeline-zone">
+    <div id="now-bar" style="left:{{ self.px(vm.agenda.now_bar_x_px) }}">
+      <span id="now-bar-dot"></span>
+      <div id="now-bar-label"><div class="now-letter">N</div><div class="now-letter">O</div><div class="now-letter">W</div></div>
+    </div>
+
+    <div class="ad-ribbon">
+      {% if !vm.all_day.is_empty() %}<div class="ad-lead">All day</div>{% endif %}
+      {% for e in vm.all_day %}<div class="ad-pill" style="background:{{ self.tint(e.color.as_str()) }};color:{{ self.color(e.color.as_str()) }}">{{ e.title }}</div>{% endfor %}
+    </div>
+
+    {#- Every entry is placed by an inline left and width from the model. The
+        stylesheet does no horizontal layout here: the NOW bar and the tap
+        rects come from the same two numbers. -#}
+    <div id="agenda-row">
+      {% for card in vm.agenda.cards %}
+        {% let left = self.px(vm.agenda.screen_x(card)) %}
+        {% let width = self.px(card.width_px) %}
+        {% match card.kind %}
+        {% when CardKind::Gap(label) %}
+        <div class="gap" style="left:{{ left }};width:{{ width }}">
+          {% match label %}
+          {% when GapLabel::Overnight %}
+          <div class="gap-label gap-overnight"><div>O</div><div>V</div><div>E</div><div>R</div><div>N</div><div>I</div><div>G</div><div>H</div><div>T</div></div>
+          {% when GapLabel::Free(text) %}
+          <div class="gap-dur">{{ text }}</div>
+          <div class="gap-label">Free</div>
+          {% when GapLabel::Elapsed %}
+          {#- The elapsed half of a straddling gap: bare on purpose. -#}
+          {% endmatch %}
+        </div>
+        {% when CardKind::DaySep(_) %}
+        <div class="day-sep" style="left:{{ left }};width:{{ width }}"><div class="day-sep-label">{% for line in card.sep_lines() %}<div>{{ line }}</div>{% endfor %}</div></div>
+        {% when CardKind::Stack(stack) %}
+        <div class="evt-stack{{ stack.state_class() }}{{ stack.rows_class() }}" style="left:{{ left }};width:{{ width }}">
+          {% for row in stack.rows %}
+          {% match row %}
+          {% when StackRow::Overflow(_) %}
+          <div class="evt stacked overflow">
+            <div class="evt-title">{{ row.overflow_text() }}</div>
+          </div>
+          {% when StackRow::Event(ec) %}
+          <div class="evt{{ ec.state_class() }} stacked{% if ec.ghost %} ghost{% endif %}"
+               style="border-top-color:{{ self.color(ec.event.color.as_str()) }}">
+            <div class="evt-title">{{ ec.event.title }}</div>
+            {#- The full range: the rows share one slot and one NOW bar, so the
+                end is what tells a half-hour row from the hour it overlaps. -#}
+            <div class="evt-time">{{ ec.range_text }}</div>
+            {% if !ec.badge.is_empty() %}<div class="evt-badge {{ ec.badge_class() }}">{{ ec.badge }}</div>{% endif %}
+          </div>
+          {% endmatch %}
+          {% endfor %}
+          {% if stack.elapsed_px > 0.0 %}<div class="evt-elapsed" style="width:{{ self.px(stack.elapsed_px) }}"></div>{% endif %}
+        </div>
+        {% when CardKind::Event(ec) %}
+        <div class="evt{{ ec.state_class() }}{% if ec.ghost %} ghost{% endif %}{% if ec.event.cancelled %} cancelled{% endif %}"
+             style="left:{{ left }};width:{{ width }};border-top-color:{{ self.color(ec.event.color.as_str()) }}">
+          <div class="evt-title">{{ ec.event.title }}</div>
+          <div class="evt-time">{{ ec.start_text }}</div>
+          <div class="evt-meta">{{ ec.duration_text() }}</div>
+          {% if !ec.badge.is_empty() %}<div class="evt-badge {{ ec.badge_class() }}">{{ ec.badge }}</div>{% endif %}
+        </div>
+        {% if ec.event.cancelled %}
+        {#- The slash is a row entry of its own over the card. Inside the card
+            (a flex box) this engine offsets an absolute child from the content
+            box (gap 23). Pixel coordinates, because percentages in an inline
+            svg draw nothing (gap 24); stroke as attributes, because the
+            stylesheet does not reach inside an inline svg. -#}
+        <div class="evt-slash" style="left:{{ left }};width:{{ width }}"><svg width="{{ card.width_px }}" height="{{ ec.height_px() }}"><line x1="0" y1="{{ ec.height_px() }}" x2="{{ card.width_px }}" y2="0" stroke="#ef4444" stroke-width="5" stroke-linecap="round"/></svg></div>
+        {% endif %}
+        {% endmatch %}
+      {% else %}
+        <div class="agenda-empty">{% if vm.loading %}Fetching calendar&hellip;{% else %}No more events today{% endif %}</div>
+      {% endfor %}
+    </div>
+
+    <div id="wx-zone">
+      <div id="wx-strip">{{ chart|safe }}</div>
+      <div id="wx-hours">
+        {% for t in hour_ticks %}<span class="wx-hour" style="left:{{ self.px(t.x_px) }}">{{ t.label }}</span>{% endfor %}
+      </div>
+    </div>
+
+    <div id="forecast">
+      {% for f in forecast %}
+      <div class="fc-col">
+        <span class="fc-dow">{{ f.day }}</span>
+        <span class="fc-icon">{{ self.icon(f.code, 40)|safe }}</span>
+        <span class="fc-temps"><span class="fc-hi">{{ f.hi }}&deg;</span><span class="fc-lo">{{ f.lo }}&deg;</span></span>
+        <span class="fc-pp{% if !f.has_pop %} none{% endif %}">{{ f.pop }}</span>
+      </div>
+      {% endfor %}
+    </div>
+
+    {% if vm.stale %}<div id="stale-flag">Stale</div>{% endif %}
+    {% if !vm.errors.is_empty() %}<div id="errors">{% for e in vm.errors %}{{ e }} {% endfor %}</div>{% endif %}
+  </div>
+
+  {#- The modal sheet. Content-agnostic: eyebrow, title, rows, body,
+      actions. -#}
+  {% if let Some(d) = vm.dialog %}
+  <div id="dlg-scrim"></div>
+  <div id="dlg" style="--accent:{{ self.color(d.accent_color.as_str()) }}">
+    <div id="dlg-rail"></div>
+    <div id="dlg-head">
+      <div id="dlg-heading">
+        <div id="dlg-eyebrow">{{ d.eyebrow }}</div>
+        <h1 id="dlg-title">{{ d.title }}</h1>
+      </div>
+      <div class="dlg-close">{{ d.dismiss_action.label }}</div>
+    </div>
+
+    <div id="dlg-body">
+      <dl id="dlg-rows">
+        {% for row in d.rows %}
+        <div class="dlg-row">
+          <dt class="dlg-row-label">{{ row.label }}</dt>
+          <dd class="dlg-row-value{% if row.mono %} mono{% endif %}">{{ row.value }}</dd>
+        </div>
+        {% endfor %}
+      </dl>
+      {% if !d.body.is_empty() %}<p id="dlg-prose">{{ d.body }}</p>{% endif %}
+    </div>
+
+    {% if !d.actions.is_empty() %}
+    <div id="dlg-actions">
+      {% for a in d.actions %}<div class="dlg-btn{% if !a.style.class().is_empty() %} {{ a.style.class() }}{% endif %}">{{ a.label }}</div>{% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+</body>
+</html>
